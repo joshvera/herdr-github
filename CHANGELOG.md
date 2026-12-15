@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+- **A PR beside a terminal, as a pane** in the app: `pane.split` with
+  `mod: "github"` and `props: { pr, prTab }` shows one PR next to an agent
+  instead of over it. It fills its pane, stays on its PR, follows its
+  review threads, and never takes the keyboard by itself. `mod.json` says
+  so (`"pane": { "pr": true }`), for tools that open one.
+- **Buttons, not letter keys, in the app.** Everything that changes or
+  opens something is a button where it acts, laid out as GitHub's review:
+  - **Review changes** (or **Finish your review · 3**) at the right of the
+    tabs on Files changed opens the submit dialog: Comment, Approve or
+    Request changes as choices to click, **Submit**, **Cancel**, and
+    **Discard review…**, which asks once more with a button that says how
+    many comments go.
+  - A **+** on the line under the cursor (or a click in any line's left
+    gutter) comments on that line. The comment box has **Cancel** and
+    **Start a review** / **Add review comment** / **Update comment**.
+  - Each thread ends in **Reply** and **Resolve conversation** (or
+    **Unresolve conversation**), and has **Hide** / **Show** on its first
+    line. Each comment of yours has **Edit** and **Delete**; Delete turns
+    to "Delete?" and only a second click deletes.
+  - A file's header has a **Viewed** checkbox and arrows to the previous
+    and next unresolved thread; the tree has **Next unviewed**.
+  - A PR's top right has **Open on GitHub**, **Copy link** and **Reload**
+    (Firefox's reload icon, MPL-2.0). Overview has **Convert to draft** /
+    **Ready for review** beside **Merge…**, and **Open worktree** and
+    **Start an agent**. A check's row has a button to open its run.
+- **The keys left are few, and none is a letter.** On Files changed the
+  arrows move: ↑ ↓ a line, ⌥↑ ⌥↓ an unresolved thread, ⌘↑ ⌘↓ a file; Enter
+  does what the cursor's own button would (comment on the line, hide or
+  show the thread). **⌘R reloads** everywhere. `tab` / `shift-tab` change a
+  PR's tabs, `esc` closes what's open, and ⌘↵ sends from a text box.
+  Gone: `j` `k` `[` `]` `n` `p` `u` `v` `/` `c` `e` `x` `shift-d` `shift-s`
+  `w` `s` `m` `d` `a` `l` `o` `y` `r`, `1`-`9` for tabs, menus and the
+  dialog's choices, and typing "discard".
+- **A narrow Overview leaves the description most of its height.** In a
+  pane, the worktree and agent buttons are one line, columns sit side by side
+  (reviewers stacked; linked and labels a row each; checks by outcome, the
+  failing and running ones by name, a click to the Checks tab), each agent
+  is one line, and the readiness box is thinner and leaves its
+  checks summary to that column. Nothing is left out; beside a wide
+  description the column is as before.
+- **A file's comments are two marks.** In the tree and the file's header,
+  a speech bubble counts the file's unresolved threads others can see, and
+  the yellow ring counts your pending comments, which only you see. A file
+  can show both, one or neither. A thread's own line uses the same two.
+- **A comment is edited where it is.** Edit turns the comment itself into
+  a text box in the diff, with Cancel and Update comment under it, instead
+  of showing its text a second time in a box under the diff. Deleting a
+  comment closes an edit of it. A new comment and a reply are still written
+  under the diff.
+
 ## 0.11.0-joshvera.2 - 2026-11-20
 
 - **The popup opens on what it last knew**: all three lists show their

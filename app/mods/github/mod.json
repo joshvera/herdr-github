@@ -1,1 +1,1 @@
-{ "place": "none", "title": "GitHub", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 0.8, "height": 0.8 } }
+{ "place": "none", "title": "GitHub", "focusable": true, "pane": { "pr": true }, "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 0.8, "height": 0.8 } }

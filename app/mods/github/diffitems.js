@@ -5,7 +5,7 @@
 // The diff is a virtual list, which places items by heights it's told up
 // front; only it can bring the cursor's item into sight. A row is one line.
 // A thread is a header line, then (unless folded) each comment in pieces of
-// at most a screenful, so j and k read a long comment a piece at a time and
+// at most a screenful, so ↑ and ↓ read a long comment a piece at a time and
 // a wrong guess at a piece's height stays small. Markdown can't be measured
 // before it's drawn, so its height is guessed from the width, generously:
 // too tall leaves a gap, too short would cut a line off.
@@ -17,10 +17,14 @@
 //   thread  ● line 142 · jonas · 2 comments        (after the row it names)
 //   comment jonas · 2h ago / the body, as Markdown
 //   comment sam · 1h ago / …
+//   actions [Reply] [Resolve conversation]         (when either is offered)
+//   editor  in place of a comment being edited: room for its text box
 //   row        143 + let merged = …
 
 export const ROW_H = 20;
 export const THREAD_H = 30;
+// A thread's last line, its buttons: Reply, Resolve conversation.
+export const ACTIONS_H = 40;
 const HUNK_LINE_H = 18;
 const AUTHOR_H = 22;
 const LINE_H = 20;
@@ -135,12 +139,18 @@ export function hunkTail(hunk) {
   }));
 }
 
+// Whether a thread ends in a line of buttons: it can be replied to, or
+// resolved (or unresolved). Not while it's still being read back.
+export const threadActs = (t) => !t.local && Boolean(t.canReply || (t.resolved ? t.canUnresolve : t.canResolve));
+
 // The list's items for one file: `rows` (the diff's, or [] when it has
 // none), `threads` (the file's), `folded(t)`, and the list's width.
 // Every item has a unique `key`, its height `h`, and `t` when it's part of
 // a thread; a thread's items also have `under`, the kind of the diff row it
 // hangs from ("add", "del", "ctx"), or none when it isn't on a row.
-export function diffItems({ rows, threads, folded, width }) {
+// `editing`: the comment being edited and how tall its text box is drawn;
+// one "editor" item of that height stands where its pieces would.
+export function diffItems({ rows, threads, folded, width, editing = null }) {
   const textW = Math.max(160, width - THREAD_INSET);
   const items = [];
   const keys = new Set();
@@ -153,18 +163,26 @@ export function diffItems({ rows, threads, folded, width }) {
   const thread = (t, loose, under) => {
     const fold = folded(t);
     const hunk = loose && t.hunk ? hunkTail(t.hunk) : [];
-    push({ kind: "thread", key: `t:${t.id}`, h: THREAD_H, t, under, folded: fold, last: fold || (!hunk.length && !t.comments.length) });
+    const acts = threadActs(t);
+    push({ kind: "thread", key: `t:${t.id}`, h: THREAD_H, t, under, folded: fold, last: fold || (!hunk.length && !t.comments.length && !acts) });
     if (fold) return;
-    if (hunk.length) push({ kind: "hunk", key: `h:${t.id}`, h: hunk.length * HUNK_LINE_H + 10 + (t.comments.length ? 0 : 6), t, under, lines: hunk, last: !t.comments.length });
+    const hunkLast = !t.comments.length && !acts;
+    if (hunk.length) push({ kind: "hunk", key: `h:${t.id}`, h: hunk.length * HUNK_LINE_H + 10 + (hunkLast ? 6 : 0), t, under, lines: hunk, last: hunkLast });
     t.comments.forEach((c, ci) => {
+      if (editing && editing.comment === c.id) {
+        const last = !acts && ci === t.comments.length - 1;
+        push({ kind: "editor", key: `e:${c.id}`, h: Math.ceil(editing.h) + (last ? 6 : 0), t, under, c, last });
+        return;
+      }
       const ps = pieces(c.body ?? "", textW);
       ps.forEach((p, pi) => {
         const first = pi === 0;
-        const last = ci === t.comments.length - 1 && pi === ps.length - 1;
+        const last = !acts && ci === t.comments.length - 1 && pi === ps.length - 1;
         const h = Math.ceil((first ? AUTHOR_H : 0) + p.h * 1.15 + PAD + (last ? 6 : 0));
         push({ kind: "comment", key: `c:${c.id}:${pi}`, h, t, under, c, text: p.text, first, last });
       });
     });
+    if (acts) push({ kind: "actions", key: `a:${t.id}`, h: ACTIONS_H, t, under, last: true });
   };
   const { after, loose } = placeThreads(rows, threads);
   for (const t of loose) thread(t, true, undefined);

@@ -1,20 +1,21 @@
 // The submit dialog: send your review as Comment, Approve or Request
 // changes, or discard it, after a second, explicit step that says what will
-// happen and to how many comments. No imports, so node can run its rules;
+// happen and to how many comments. Every step is a button the view draws;
+// the keys are only a text box's (cmd-enter submits) and ↑ ↓ on the choices. No imports, so node can run its rules;
 // the view (files.js) draws it and sends what it says.
 //
-//   choose ── cmd-enter on a choice ─────────────────► sending ── ok ──► done
+//   choose ── Submit (or cmd-enter) on a choice ─────► sending ── ok ──► done
 //     │  ▲                                              │ refused: stays, with
 //     │  │                                              │ GitHub's words (and the
 //     │  └──────────────────────────────────────────────┤ new count if it changed)
-//     │  discard picked: type "discard", enter ──► sending
+//     │  Discard review…, then the button that says how many ──► sending
 //     │                                                 │ unknown
 //     │                                                 ▼
 //     │                      checking ── a poll after the send ended shows
 //     │                         │        it went through ──────────────► done
 //     │                         │ 60 s without finding it
 //     │                         ▼
-//     └──── unconfirmed choose ── cmd-enter ──► again ── cmd-enter ──► sending
+//     └──── unconfirmed choose ── Submit ──► again ── Send again ──► sending
 //                                                    (a discard: the discard step)
 //
 // The count sent is the count shown at the press; a poll may change it
@@ -39,12 +40,15 @@ export const SKEW_MS = 60000;
 // from the body box (no held flag) this soon after the last press.
 export const SAME_PRESS_MS = 150;
 export const REPEAT_MS = 1000;
+// The discard step's button does nothing this soon after it's drawn: the
+// second half of a double click on Discard review… isn't a yes.
+export const CONFIRM_MS = 500;
 
 export const DIALOG_NOTES = {
   unknown: "No answer from GitHub. It may have gone through. Checking…",
   notYet: "Not found yet. Still checking.",
   unconfirmed: "Could not confirm. Sending again may send it twice.",
-  again: "Send again? cmd-enter again sends, esc keeps it unsent.",
+  again: "Send again? It may send it twice.",
   gone: "Your pending review is no longer pending.",
 };
 
@@ -74,7 +78,8 @@ export class SubmitDialog {
     this.pick = "comment";
     /** @type {"choose" | "discard" | "again" | "sending" | "checking" | "done"} */
     this.phase = "choose";
-    this.typed = ""; // "discard", as it's typed
+    this.before = "comment"; // the choice a cancelled discard goes back to
+    this.askedAt = -Infinity; // when the discard step was shown
     this.note = "";
     this.flash = "";
     this.flashUntil = 0;
@@ -111,7 +116,12 @@ export class SubmitDialog {
 
   /** The discard step's words. */
   discardLine() {
-    return `Discard your pending review and its ${plural(this.count, "comment")}? This cannot be undone. Type discard and press enter.`;
+    return `Discard your pending review and its ${plural(this.count, "comment")}? This cannot be undone.`;
+  }
+
+  /** The discard step's button: what it deletes. */
+  discardButton() {
+    return `Discard review and ${plural(this.count, "comment")}`;
   }
 
   /**
@@ -119,7 +129,7 @@ export class SubmitDialog {
    * dialog is open: the count follows it, and says so when it changes.
    * Either left out (undefined) means the poll didn't say: kept as it was.
    * Any change during the discard step cancels it: the step said what it
-   * would discard, so the word is typed again for what's there now. So
+   * would discard, so it's asked again for what's there now. So
    * does one while "Send again?" is asked: it asked for what was there.
    * @param {Review | undefined} review
    * @param {Submitted | undefined} submitted
@@ -148,7 +158,43 @@ export class SubmitDialog {
 
   cancelDiscard() {
     this.phase = "choose";
-    this.typed = "";
+    if (this.pick === "discard") this.pick = this.before;
+  }
+
+  /**
+   * A choice clicked: picked, or why it isn't offered.
+   * @param {string} id
+   * @param {string} body
+   */
+  choose(id, body) {
+    if (this.phase !== "choose" || id === "discard") return NONE;
+    if (!this.offered(body).some((x) => x.id === id)) return { do: "say", text: this.whyNot(id) };
+    this.pick = id;
+    return NONE;
+  }
+
+  /**
+   * Discard review… clicked: on to the step that says what will go (after
+   * "Send again?", when the last send's outcome isn't known).
+   * @param {number} now
+   * @param {string} body
+   */
+  askDiscard(now, body) {
+    if (this.phase !== "choose") return NONE;
+    if (!this.reviewId) return { do: "say", text: this.whyNot("discard") };
+    if (this.pick !== "discard") this.before = this.pick;
+    this.pick = "discard";
+    return this.press(now, false, body);
+  }
+
+  /**
+   * The discard step's button clicked: discards, unless it was only just
+   * drawn.
+   * @param {number} now
+   */
+  confirmDiscard(now) {
+    if (this.phase !== "discard" || now - this.askedAt < CONFIRM_MS) return NONE;
+    return this.go("discard", "", now);
   }
 
   /** esc at "Send again?": back to the choices, still unconfirmed. */
@@ -169,49 +215,23 @@ export class SubmitDialog {
    */
   key(k, held, body, now) {
     if (held) return NONE;
-    if (this.phase === "discard") return this.discardKey(k, now);
+    // The discard step has only its buttons: no key discards.
+    if (this.phase === "discard") return NONE;
     if (this.phase === "again") return k === "cmd-enter" ? this.press(now, false, body) : NONE;
     if (this.phase !== "choose") return NONE;
     if (k === "tab" || k === "shift-tab") {
       this.focus = this.focus === "body" ? "choices" : "body";
       return { do: this.focus === "body" ? "focus-body" : "focus-choices" };
     }
-    const offered = this.offered(body);
-    if (/^[1-3]$/.test(k)) {
-      const c = CHOICES[Number(k) - 1];
-      if (!offered.some((x) => x.id === c.id)) return { do: "say", text: this.whyNot(c.id) };
-      this.pick = c.id;
-      return NONE;
-    }
-    if (k === "up" || k === "down" || k === "j" || k === "k") {
+    if (k === "up" || k === "down") {
+      const offered = this.offered(body).filter((x) => x.id !== "discard");
       const i = offered.findIndex((x) => x.id === this.pick);
-      const d = k === "down" || k === "j" ? 1 : -1;
-      const j = i < 0 ? 0 : Math.max(0, Math.min(offered.length - 1, i + d));
+      const j = i < 0 ? 0 : Math.max(0, Math.min(offered.length - 1, i + (k === "down" ? 1 : -1)));
       if (offered[j]) this.pick = offered[j].id;
       return NONE;
     }
     if (k === "cmd-enter") return this.press(now, false, body);
-    if (k === "enter") return this.pick === "discard" ? this.press(now, false, body) : { do: "say", text: "cmd-enter submits." };
     return NONE;
-  }
-
-  // The discard step: "discard" typed, then enter. Anything else cancels.
-  discardKey(k, now) {
-    if (k === "enter") {
-      if (this.typed === "discard") return this.go("discard", "", now);
-      this.cancelDiscard();
-      return { do: "say", text: "Not discarded." };
-    }
-    if (k === "backspace") {
-      this.typed = this.typed.slice(0, -1);
-      return NONE;
-    }
-    if (/^[a-z]$/.test(k) && "discard".startsWith(this.typed + k)) {
-      this.typed += k;
-      return NONE;
-    }
-    this.cancelDiscard();
-    return { do: "say", text: "Not discarded." };
   }
 
   whyNot(id) {
@@ -235,25 +255,25 @@ export class SubmitDialog {
     if (this.phase === "again") {
       if (this.pick !== "discard") return this.go("submit", body, now);
       this.note = DIALOG_NOTES.unconfirmed;
-      return this.startDiscard();
+      return this.startDiscard(now);
     }
     if (this.phase !== "choose") return NONE;
     if (!this.offered(body).some((x) => x.id === this.pick)) return { do: "say", text: this.whyNot(this.pick) };
     // After an unknown outcome, "Send again?" comes first, discard or not;
-    // a discard then still needs its word typed.
+    // a discard then still has its own step.
     if (this.unconfirmed) {
       this.phase = "again";
       this.note = DIALOG_NOTES.again;
       this.focus = "choices";
       return { do: "focus-choices" };
     }
-    if (this.pick === "discard") return this.startDiscard();
+    if (this.pick === "discard") return this.startDiscard(now);
     return this.go("submit", body, now);
   }
 
-  startDiscard() {
+  startDiscard(now) {
     this.phase = "discard";
-    this.typed = "";
+    this.askedAt = now;
     this.focus = "choices";
     return { do: "focus-choices" };
   }

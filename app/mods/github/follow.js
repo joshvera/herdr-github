@@ -64,21 +64,27 @@ function byPath(threads) {
 
 /**
  * Each file's thread counts from the threads shown (the binary tallies them
- * only for `files`).
+ * only for `files`): `threads`, all of them; `open`, the unresolved; `talk`,
+ * the unresolved with a comment others can see; `pending`, the comments of
+ * the viewer's review not yet submitted, which only they see.
  * @param {any[]} files
  * @param {any[]} threads
  */
 export function countThreads(files, threads) {
+  const none = { threads: 0, open: 0, talk: 0, pending: 0 };
   const n = new Map();
   for (const t of threads) {
-    const c = n.get(t.path) ?? { threads: 0, open: 0 };
+    const c = n.get(t.path) ?? { ...none };
+    const pending = t.comments.filter((x) => x.state === "pending").length;
     c.threads++;
+    c.pending += pending;
     if (!t.resolved) c.open++;
+    if (!t.resolved && pending < t.comments.length) c.talk++;
     n.set(t.path, c);
   }
   return files.map((f) => {
-    const c = n.get(f.path) ?? { threads: 0, open: 0 };
-    return c.threads === f.threads && c.open === f.open ? f : { ...f, ...c };
+    const c = n.get(f.path) ?? none;
+    return c.threads === f.threads && c.open === f.open && c.talk === f.talk && c.pending === f.pending ? f : { ...f, ...c };
   });
 }
 

@@ -40,3 +40,13 @@ test("main.js sends those commands to modkeys.js's answer", () => {
   assert.match(body, /if \(k\.open\) openOverlay\(\{ mod: k\.open\.mod, kind: "dialog"/);
   assert.match(body, /if \(k\.toggle\) run\("mod\.open", \{ name: k\.toggle \}\);/);
 });
+
+test("mod.json says the mod can be a pane on one PR, and takes the keyboard from pane.go", () => {
+  // A review skill opens the PR beside its agent only when it reads this.
+  const mod = JSON.parse(read("../mod.json"));
+  assert.equal(mod.pane?.pr, true);
+  assert.equal(mod.focusable, true);
+  const main = read("../main.js");
+  assert.match(main, /this\.pane = !p\.overlay/);
+  assert.match(main, /if \(p\.prTab\) this\.setPrTab\(p\.prTab, cx\)/);
+});

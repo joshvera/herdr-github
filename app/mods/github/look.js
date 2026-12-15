@@ -161,7 +161,8 @@ const KEY_ICONS = {
   cmd: "key-cmd", "⌘": "key-cmd",
 };
 function keyParts(k) {
-  const m = /^(\^|ctrl[-+]|cmd[-+])(.+)$/i.exec(k);
+  const m = /^(\^|ctrl[-+]|cmd[-+]|alt[-+])(.+)$/i.exec(k);
+  if (m && /^alt/i.test(m[1])) return ["⌥", ...keyParts(m[2])];
   if (m) return [m[1][0] === "^" ? "ctrl" : m[1].slice(0, -1).toLowerCase(), ...keyParts(m[2])];
   return [KEY_ICONS[k.toLowerCase()] ? k.toLowerCase() : k.length === 1 ? k.toUpperCase() : k];
 }
@@ -187,20 +188,44 @@ export function cap(o, k) {
     .children(keyParts(k).map((p) => (KEY_ICONS[p] ? icon(KEY_ICONS[p], o.muted, 11) : div().child(p))));
 }
 
-// A key in the footer: its keycaps and what it does. Clickable.
-export function key(o, keys, label, click, id) {
-  return h_flex()
-    .id(id)
-    .flex_none()
-    .gap(6)
-    .items_center()
-    .cursor_pointer()
-    .text_size(12)
-    .text_color(o.dim)
-    .hover((s) => s.text_color(o.fg))
-    .on_click((_e, cx) => click(cx))
+// A key in the footer that only says what it does: nothing to click, since
+// what it does has a button where it acts.
+export function hint(o, keys, label) {
+  return h_flex().flex_none().gap(6).items_center().text_size(12).text_color(o.dim)
     .children(keys.map((k) => cap(o, k)))
     .child(div().child(label));
+}
+
+// A button with words on it. `kind`: "go" (the one that sends: green, as
+// GitHub's), "primary", "danger", or plain. `off`: drawn, but not now.
+export function btn(o, id, label, click, { kind = "", glyph = "", h = 26, off = false, tip = "" } = {}) {
+  const solid = kind === "go" || kind === "primary";
+  const fill = kind === "go" ? o.review : o.accent;
+  const color = off ? o.dim : solid ? o.surface : kind === "danger" ? o.fix : o.fg;
+  return h_flex().id(id).flex_none().h(h).px(h < 24 ? 8 : 10).gap(6).items_center().rounded(6)
+    .text_size(h < 24 ? 11.5 : 12).font_medium().text_color(color)
+    .when(solid && !off, (el) => el.bg(fill))
+    .when(!solid || off, (el) => el.border_1().border_color(kind === "danger" && !off ? tint(o.fix, 0.5) : o.line).bg(o.raised))
+    .when(!off, (el) => el.cursor_pointer().hover((s) => (solid ? s.opacity(0.85) : s.bg(o.sunk)))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        click(cx);
+      }))
+    .when(Boolean(tip), (el) => el.tooltip(tip))
+    .when(Boolean(glyph), (el) => el.child(icon(glyph, color, 13)))
+    .child(div().child(label));
+}
+
+// A button that is only an icon; `tip` says what it does.
+export function iconBtn(o, id, glyph, tip, click, { size = 15, off = false, color = null } = {}) {
+  return h_flex().id(id).flex_none().w(size + 11).h(size + 11).items_center().justify_center().rounded(6)
+    .when(!off, (el) => el.cursor_pointer().hover((s) => s.bg(o.raised))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        click(cx);
+      }))
+    .tooltip(tip)
+    .child(icon(glyph, off ? o.dim : color ?? o.muted, size));
 }
 
 // A tab's count, in a pill wide enough for it from the start: "–" until

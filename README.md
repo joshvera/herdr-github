@@ -153,21 +153,51 @@ a click) open a PR.
 
 A PR's screen has whether it can merge and why not, its checks (the
 failing and running ones by name, a click away), reviewers, its agents, and
-the description, unresolved threads and conversation as Markdown. Its keys,
-along the bottom and clickable:
+the description, unresolved threads and conversation as Markdown.
 
-| key | does |
-|-----|------|
-| `w` | its worktree, in a space: opened if it has one, made if not |
-| `s` | start: the same, with an agent in it asked to look at the PR (a new worktree only) |
-| `m` | merge: the methods the repo allows, auto-merge, its merge queue, or updating a branch that's behind; asks first. After a merge, offers to delete the branch and remove the worktree |
-| `d` | draft ↔ ready for review |
-| `a` | its agents: go to one, or resume a closed Claude session where it ran |
-| `l` | its Linear issue (from its branch, title or a "Fixes HAL-212"), in herdr-linear's Linear mod |
-| `o` / `y` | open it on GitHub / copy its link |
-| `esc` | back to the list (or to Recap, when Recap opened it); out of the popup |
+Everything that changes or opens something is a button where it acts, as on
+github.com; no key is a letter:
+
+| button | where | does |
+|--------|-------|------|
+| Open worktree / Make a worktree | Overview | its worktree, in a space: opened if it has one, made if not |
+| Start an agent | Overview | the same, with an agent in it asked to look at the PR (a new worktree only) |
+| Merge… | Overview | the methods the repo allows, auto-merge, its merge queue, or updating a branch that's behind; asks first. After a merge, offers to delete the branch and remove the worktree |
+| Convert to draft / Ready for review | Overview | draft ↔ ready for review |
+| an agent's row | Overview | go to it, or resume a closed Claude session where it ran |
+| its issue | Overview | its Linear issue (from its branch, title or a "Fixes HAL-212"), in herdr-linear's Linear mod |
+| Open on GitHub, Copy link, Reload | top right | on Files changed the link is the file's diff, or the comment under the cursor. ⌘R reloads too |
+
+`esc` goes back to the list (or to Recap, when Recap opened it), then out
+of the popup; `tab` and `shift-tab` change tabs.
 
 ![The merge menu on a PR whose branch merges through a merge queue](docs/images/app-merge.png)
+
+**Reviewing on Files changed works as on github.com.** A **+** on the line
+under the cursor comments on it (a click in any line's left gutter does
+too). The comment box has **Cancel** and **Start a review** (then **Add
+review comment**): everything you write is pending until you submit. A
+thread ends in **Reply** and **Resolve conversation**, and each comment of
+yours has **Edit** and **Delete**; Edit turns the comment itself into a text
+box, where it is; Delete turns to "Delete?", and only a
+second click on it deletes. Each file has a **Viewed** checkbox. **Review
+changes**, at the right of the tabs, submits as Comment, Approve or Request
+changes, or discards the review after asking once more.
+
+The arrows move: ↑ ↓ a line, ⌥↑ ⌥↓ the previous or next unresolved thread
+(across files), ⌘↑ ⌘↓ a file. Enter does what the cursor's own button
+would.
+
+**Beside a terminal, as a pane.** The same screen opens next to an agent
+instead of over it, on one PR:
+`herdr-app do pane.split '{"direction":"right","mod":"github","props":{"pr":{"host":"github.com","repo":"owner/name","number":482},"prTab":"files"}}'`
+(`prTab`: `overview`, `checks` or `files`). A pane fills its space, stays on
+its PR (there's no list to go back to: that's ⌘G's), follows the PR's
+review threads as the popup does, and never takes the keyboard by itself:
+click it, or move onto it with `pane.go`. ⌘G there still opens the popup.
+`"pane": { "pr": true }` in `mod.json` tells other tools the installed mod
+can do this; a review skill uses it to show the PR under review beside the
+agent writing the review.
 
 **Worktrees** go where the app's own worktrees do,
 `~/.herdr/worktrees/<repo>/<branch>`, made from the PR's head as GitHub has
@@ -180,7 +210,7 @@ another machine with one. With none anywhere it offers to clone the repo
 mod installed too, an agent's pull request there opens here, on its screen
 (a click, or `ctrl+g`), and `esc` goes back. With
 [herdr-linear](https://github.com/mrolafsson/herdr-linear)'s, a PR's Linear
-issue is a link on its screen (a click, or `l`) to the Linear mod, and `esc`
+issue is a link on its screen (a click) to the Linear mod, and `esc`
 there comes back to the PR.
 
 **How it works.** The mod is the plugin's own code: it runs

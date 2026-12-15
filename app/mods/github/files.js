@@ -27,21 +27,33 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, Scrollbar, v_virtual_list } from "gpui-base";
 import { createHash } from "crypto";
-import { icon, tint, MONO } from "./look.js";
+import { settings } from "herdr";
+import { icon, tint, btn, iconBtn, MONO } from "./look.js";
 import { treeRows, matchesPath, statusMark } from "./filetree.js";
 import { diffItems } from "./diffitems.js";
-import { TREE_ROW_H, treeRow, viewedMark, diffItem } from "./filesdraw.js";
+import { TREE_ROW_H, INDENT, BAR_W, THREAD_MR, treeRow, viewedMark, threadMarks, diffItem, commentHead } from "./filesdraw.js";
 import { applyPoll, countThreads, refind, shiftedAbove, PollHealth, HOLD_MS, reviewsOf } from "./follow.js";
-import { route, reviewAction, deletePrompt, latestMine, mayMoveKeyboard, NEW_COMMITS, OLDER_COMMIT } from "./reviewkeys.js";
+import { route, reviewAction, commentAction, commentable, deletePrompt, mayMoveKeyboard, LINE_KEYS, THREAD_KEYS, FILE_KEYS, NEW_COMMITS, OLDER_COMMIT } from "./reviewkeys.js";
+import { pressedButton, pressOf } from "./diffbuttons.js";
 import { withResolved, withComment, withReply, withEdit, withoutComment, withoutPending, answerChecks, viewedAfter, leaveNote, CHECK_MS } from "./sent.js";
 import { DraftStore, DRAFTS_KEY, DEMO_DRAFTS_KEY, SAVE_MS, draftId, makeDraft, rowOf, rowTarget, placeDrafts, unplaced, droppedNote } from "./drafts.js";
 import { SubmitDialog, CHOICES, DIALOG_NOTES } from "./dialog.js";
 import { Composer, CHECK_POLL_MS, NOTES, idsOn, request, purpose, typedSince } from "./compose.js";
 
-const TREE_W = 290;
+// The tree's width: a third of the tab's, within these (a pane beside a
+// terminal is narrow, and the diff needs the room more).
+const TREE_MIN = 230;
+const TREE_MAX = 290;
+const treeWidth = (tab) => Math.round(Math.max(TREE_MIN, Math.min(TREE_MAX, tab * 0.36)));
 const FILTER_H = 30;
 const SUMMARY_H = 18;
 const FILE_HEAD_H = 30;
+// An edit's text box in the diff: how tall it's taken to be before it has
+// been drawn, the least of it that must be in sight when it opens, and how
+// often the diff's scroll is read while a composer is open.
+const INLINE_H = 150;
+const INLINE_ROOM = 120;
+const WATCH_MS = 16;
 const NOTE_H = 22;
 const GAP = 6;
 
@@ -110,10 +122,14 @@ export class FilesView {
     this.draftsN = 0; // bumped when a draft changes: the draft marks are drawn again
     this.marksMemo = { n: -1, head: "", rows: new Set(), threads: new Set() };
     this.saveDue = false; // a save of what's typed is on the timer
-    this.composer = null; // the open composer (compose.js), docked under the diff
+    this.composer = null; // the open composer (compose.js): in the diff where the comment it edits was, else docked under it
     this.composerId = ""; // its draft's id
+    this.inlineH = INLINE_H; // how tall the composer was last drawn in the diff
+    this.inlineY = 0; // how far the diff had scrolled when it was drawn there
+    this.watching = false; // the diff's scroll is being watched for it
     this.typed = ""; // what its text box said last
-    this.confirm = null; // a delete waiting for y: { thread, comment }
+    this.confirm = null; // a Delete clicked once, waiting for its second click: { thread, comment }
+    this.press = null; // where the last press landed in the diff's list (diffbuttons.js)
     this.dialog = null; // the submit dialog (dialog.js), over the tab
     this.bodyWriting = false; // its text box has the keyboard
     this.bodyTyped = ""; // what that box said last
@@ -129,7 +145,7 @@ export class FilesView {
     this.leftAt = 0; // when it last left the filter
     this.blurAt = 0; // when the filter lost focus while typing (see filterFocus)
     this.saving = new Set(); // paths whose viewed mark is being saved
-    this.width = Math.max(320, app.width - 32 - TREE_W - 12);
+    this.width = Math.max(320, app.width - 32 - treeWidth(app.width - 32) - 12);
     this.treeMemo = { data: null, query: "", rows: [], order: [] };
     this.itemsMemo = { key: [], items: [] };
     // The lists' positions are main's, shared by every PR's view: a new one
@@ -154,7 +170,7 @@ export class FilesView {
   }
 
   // Something on this tab waits for an answer (the submit dialog, a
-  // delete's y, "Send again?"): the footer is only its keys.
+  // Delete's second click, "Send again?"): the footer is only its keys.
   modal() {
     return Boolean(this.dialog || this.confirm) || this.composer?.phase === "again";
   }
@@ -209,12 +225,30 @@ export class FilesView {
     if (!d && !failed) return null;
     // Built again only when what they're made of changes (the width by 40 px).
     const m = this.itemsMemo;
-    const key = [f.path, d, failed, this.foldN, Math.round(this.width / 40), this.data];
+    const ed = this.editing();
+    const key = [f.path, d, failed, this.foldN, Math.round(this.width / 40), this.data, ed?.comment, ed?.h];
     if (key.some((x, i) => x !== m.key[i])) {
-      m.items = diffItems({ rows: d?.state === "ok" ? d.rows : [], threads: this.byPath.get(f.path) ?? [], folded: (t) => this.folded(t), width: this.width });
+      // A thread with a comment being edited shows, folded or not.
+      m.items = diffItems({ rows: d?.state === "ok" ? d.rows : [], threads: this.byPath.get(f.path) ?? [], folded: (t) => this.folded(t) && t.id !== ed?.thread, width: this.width, editing: ed });
       m.key = key;
     }
     return m.items;
+  }
+
+  // The comment of the open file being edited, and how tall its text box
+  // is drawn: the diff leaves it that much room where the comment was.
+  editing() {
+    const t = this.composer?.target;
+    return t?.kind === "edit" && t.path === this.path ? { comment: t.comment, thread: t.thread, h: this.inlineH } : null;
+  }
+
+  // The composer going into or out of the diff changes its items: the
+  // cursor goes to `key`'s, else stays on its own.
+  reseat(before, key) {
+    const after = this.items();
+    if (!before || !after) return;
+    const i = key ? after.findIndex((it) => it.key === key) : -1;
+    this.at = i >= 0 ? i : refind(before, after, this.at);
   }
 
   // Puts the cursor where it was sent (a thread, a file's first open one)
@@ -327,8 +361,9 @@ export class FilesView {
       let files = res.files ?? [];
       if (this.data?.head === res.head) {
         ({ threads, held: this.held, edited: this.edited } = applyPoll({ threads: this.data.threads, held: this.held, edited: this.edited }, res, Date.now()));
-        files = countThreads(files, threads);
       }
+      // The binary tallies a file's threads; whose comments they are, here.
+      files = countThreads(files, threads);
       // `more` is the threads' (each poll says it again); filesMore is the
       // files read's, which only r reads again.
       const more = Boolean(res.more);
@@ -550,14 +585,34 @@ export class FilesView {
     return this.sending || !this.app.gate.clear();
   }
 
-  // A review key (reviewkeys.js): done, or why not said.
-  reviewKey(k, cx) {
+  // A button of the review (reviewkeys.js): Review changes, a line's +, a
+  // thread's Reply or Resolve conversation. On `item`, the cursor's unless
+  // given. Done, or why not said.
+  button(verb, cx, item = undefined) {
     const ok = this.state === "ok";
-    const what = reviewAction(k, {
-      state: this.state, follows: this.follows(), item: ok ? this.items()?.[this.at] : null,
+    const what = reviewAction(verb, {
+      state: this.state, follows: this.follows(), item: item ?? (ok ? this.items()?.[this.at] : null),
       behind: this.behind, head: this.data?.head, review: this.review,
       diff: ok ? this.diffs.get(this.path)?.state ?? (this.failed.has(this.path) ? "failed" : "") : "",
     });
+    this.act(what, cx);
+  }
+
+  // A button in the diff's list was clicked (diffbuttons.js), on item `it`.
+  // A second click on a comment's Delete (it reads "Delete?" by then)
+  // deletes; any other click keeps the comment.
+  itemButton(id, it, cx) {
+    const asked = this.confirm;
+    this.confirm = null;
+    if (id === "fold") return this.toggleFold(cx, it.t);
+    if (id === "comment" || id === "reply" || id === "resolve") return this.button(id, cx, it);
+    const what = commentAction(id, { state: this.state, follows: this.follows(), thread: it.t, comment: it.c, behind: this.behind });
+    if ("act" in what && what.act === "delete" && asked?.comment.id === it.c.id) return this.deleteComment(asked, cx);
+    this.act(what, cx);
+  }
+
+  // Does what a button asked, or says why not.
+  act(what, cx) {
     if ("say" in what) return this.say(what.say, cx, true);
     const pr = this.prKey();
     switch (what.act) {
@@ -582,7 +637,7 @@ export class FilesView {
     }
   }
 
-  // y after shift-d: deletes the comment. Gone at once once GitHub says so.
+  // Delete, clicked twice: deletes the comment. Gone at once once GitHub says so.
   // Its hold (just sent, not read back) goes as the delete does: a poll
   // without it then means deleted, not "not read back yet". Only GitHub's
   // no puts the hold back.
@@ -607,15 +662,16 @@ export class FilesView {
     if (!sent) return;
     this.held.delete(comment.id);
     this.edited.delete(comment.id);
+    // An edit of it, open: closed, as there'll be nothing to edit.
+    if (this.composer?.target.kind === "edit" && this.composer.target.comment === comment.id) this.closeComposer(cx);
     this.say("Deleting…", cx);
   }
 
-  // A key while a delete waits for y. A held y never gets here (route).
-  confirmKey(k, cx) {
-    const c = this.confirm;
+  // A key while a Delete waits for its second click: the comment is kept.
+  // No key deletes.
+  confirmKey(cx) {
     this.confirm = null;
-    if (k === "y") this.deleteComment(c, cx);
-    else this.say("Kept.", cx);
+    this.say("Kept.", cx);
   }
 
   // ── the composer ───────────────────────────────────────────────────────
@@ -634,8 +690,13 @@ export class FilesView {
     if (this.composer && this.composerId === id) return this.focusComposer(cx);
     if (this.composer) this.closeComposer(cx, false);
     const draft = this.drafts.get(id);
+    const before = this.items();
     this.composer = new Composer(target, draft, Date.now());
     this.composerId = id;
+    this.inlineH = INLINE_H;
+    this.reseat(before, target.kind === "edit" ? `e:${target.comment}` : null);
+    this.showInline();
+    this.watchScroll(cx);
     // Set first: a change event for this set_value says nothing new.
     this.typed = draft?.body ?? prefill;
     this.ui.composer.set_value(this.typed);
@@ -673,11 +734,43 @@ export class FilesView {
   closeComposer(cx, refocus = true) {
     if (!this.composer) return;
     this.captureTyped(cx);
+    const t = this.composer.target;
+    const before = this.items();
     this.composer = null;
+    this.reseat(before, t.kind === "edit" ? `c:${t.comment}:0` : null);
     this.writing = false;
     this.saveDrafts(cx);
     if (refocus) this.app.keys.focus();
     cx.notify();
+  }
+
+  // An edit's text box is drawn over the diff, at where the list has its
+  // item now. Nothing says when a list scrolls, so while a composer is open
+  // its scroll is read every frame or so, and a move draws the view again.
+  watchScroll(cx) {
+    if (this.watching) return;
+    this.watching = true;
+    const step = (cx) => {
+      if (!this.composer || !this.alive()) {
+        this.watching = false;
+        return;
+      }
+      if (this.editing() && this.ui.diffScroll.offset().y !== this.inlineY) cx.notify();
+      cx.timer.after(WATCH_MS, step);
+    };
+    cx.timer.after(WATCH_MS, step);
+  }
+
+  // Brings the whole of an edit's text box into sight when its end would
+  // be under the list's: its buttons are there.
+  showInline() {
+    const items = this.items();
+    const i = items?.findIndex((it) => it.kind === "editor") ?? -1;
+    if (i < 0 || !this.alive()) return;
+    let top = -this.ui.diffScroll.offset().y;
+    for (let n = 0; n < i; n++) top += items[n].h;
+    const view = this.ui.diffScroll.viewport_size().height;
+    if (view > 0 && (top < 0 || top + INLINE_ROOM > view)) this.ui.diffScroll.scroll_to_item(i, "center");
   }
 
   // What the text box says now, kept: a change event may not have come
@@ -1134,7 +1227,7 @@ export class FilesView {
       return true;
     }
     if (to === "confirm") {
-      this.confirmKey(k, cx);
+      this.confirmKey(cx);
       return true;
     }
     if (to === "again") {
@@ -1144,48 +1237,20 @@ export class FilesView {
     }
     // The second delivery of the enter that left the filter.
     if (k === "enter" && Date.now() - this.leftAt < SAME_PRESS_MS) return true;
-    if (to === "review") {
-      this.reviewKey(k, cx);
-      return true;
-    }
     if (this.state !== "ok") return false;
-    switch (k) {
-      case "j":
-      case "down":
-        this.move(1, cx);
-        break;
-      case "k":
-      case "up":
-        this.move(-1, cx);
-        break;
-      case "]":
-        this.stepFile(1, cx);
-        break;
-      case "[":
-        this.stepFile(-1, cx);
-        break;
-      case "n":
-        this.stepThread(1, cx);
-        break;
-      case "p":
-        this.stepThread(-1, cx);
-        break;
-      case "u":
-        this.nextUnviewed(cx);
-        break;
-      case "v":
-        this.toggleViewed(cx);
-        break;
-      case "enter":
-        this.toggleFold(cx);
-        break;
-      case "/":
-        this.startFilter(cx);
-        break;
-      default:
-        return false;
-    }
+    if (k in LINE_KEYS) this.move(LINE_KEYS[k], cx);
+    else if (k in THREAD_KEYS) this.stepThread(THREAD_KEYS[k], cx);
+    else if (k in FILE_KEYS) this.stepFile(FILE_KEYS[k], cx);
+    else if (k === "enter") this.enter(cx);
+    else return false;
     return true;
+  }
+
+  // enter: what a click on the cursor's own button would do. On a line of
+  // the diff, its +; on a thread, Hide or Show.
+  enter(cx) {
+    if (this.items()?.[this.at]?.t) return this.toggleFold(cx);
+    this.button("comment", cx);
   }
 
   // Who has the keyboard, and what's asked (reviewkeys.js's route).
@@ -1210,8 +1275,8 @@ export class FilesView {
   }
 
   // esc on this tab: true when it was this tab's. In order: the submit
-  // dialog (its discard step or "Send again?" first), a delete's
-  // confirm (kept), "Send again?" (back to the draft), the composer (closed,
+  // dialog (its discard step or "Send again?" first), a Delete waiting
+  // for its second click (kept), "Send again?" (back to the draft), the composer (closed,
   // its draft kept), the filter (cleared, and left). One press, whichever
   // way it comes, does only the first.
   escape(cx) {
@@ -1312,7 +1377,7 @@ export class FilesView {
     this.openFile(order[j].path, cx);
   }
 
-  // n, p: the next or previous unresolved thread, in this file past the
+  // alt-↑ alt-↓, and the file header's arrows: the next or previous unresolved thread, in this file past the
   // cursor, then in the files after it, round to the first.
   stepThread(d, cx) {
     const open = (it) => it.kind === "thread" && !it.t.resolved;
@@ -1345,7 +1410,7 @@ export class FilesView {
     this.say(this.query ? "No unresolved threads in the files shown." : "No unresolved threads.", cx);
   }
 
-  // u: the next file not viewed (one viewed, then changed, counts), round
+  // Next unviewed: the next file not viewed (one viewed, then changed, counts), round
   // to the first.
   nextUnviewed(cx) {
     const order = this.order();
@@ -1360,7 +1425,7 @@ export class FilesView {
     this.say(this.query ? "Every file shown is viewed." : "Every file is viewed.", cx);
   }
 
-  // v: marks the open file viewed (or not) on GitHub, for the head shown;
+  // Viewed: marks the open file viewed (or not) on GitHub, for the head shown;
   // once it's viewed, on to the next that isn't. Drawn at once, put back
   // only if GitHub says no. Sent through send(), as every change is: never
   // while another is out.
@@ -1379,7 +1444,7 @@ export class FilesView {
         // The files read again meanwhile, for the same head: theirs too.
         const now = this.data?.head === head ? this.file(f.path) : null;
         if (now) now.viewed = to;
-      } else if (r.kind === "unknown") this.say(`No answer about ${f.path}. It may be marked or not: r shows which.`, cx, true);
+      } else if (r.kind === "unknown") this.say(`No answer about ${f.path}. It may be marked or not: Reload shows which.`, cx, true);
       else if (r.answer?.stale === true) {
         this.behind = true;
         this.say(`${NEW_COMMITS} ${f.path} wasn't marked.`, cx, true);
@@ -1392,9 +1457,9 @@ export class FilesView {
     cx.notify();
   }
 
-  // enter: folds the thread under the cursor, or unfolds it.
-  toggleFold(cx) {
-    const t = this.items()?.[this.at]?.t;
+  // Hide or Show (and enter): folds a thread, the cursor's unless given,
+  // or unfolds it.
+  toggleFold(cx, t = this.items()?.[this.at]?.t) {
     if (!t) return;
     this.fold.set(t.id, !this.folded(t));
     this.foldN++;
@@ -1403,7 +1468,7 @@ export class FilesView {
     cx.notify();
   }
 
-  // What o opens and y copies: the comment (or thread) under the cursor,
+  // What Open on GitHub opens and Copy link copies: the comment (or thread) under the cursor,
   // else the open file's diff on GitHub.
   link() {
     const url = this.app.cur?.url ?? this.pr.url;
@@ -1418,89 +1483,21 @@ export class FilesView {
 
   // ── drawing ────────────────────────────────────────────────────────────
 
+  // The keys left on this tab, for its foot: the moves, and a text box's
+  // own. Everything else is a button, where it acts.
   footer(k) {
-    if (this.dialog) return this.dialogFooter(k);
-    if (this.confirm) {
-      return [
-        k(["y"], "delete", (cx) => this.confirmKey("y", cx), "f-del-y"),
-        k(["esc"], "keep it", (cx) => this.escape(cx), "f-del-n"),
-      ];
-    }
-    if (this.composer?.phase === "again") {
-      return [
-        k(["cmd-enter"], "send again", (cx) => this.composerPress(cx, false), "f-again"),
-        k(["esc"], "keep the draft", (cx) => this.keepDraftUnsent(cx), "f-keep-draft"),
-      ];
-    }
-    if (this.writing) {
-      return [
-        k(["cmd-enter"], this.composer?.target.kind === "edit" ? "save" : "add to the review", (cx) => this.composerPress(cx, false), "f-send"),
-        k(["esc"], "close, keeps the draft", (cx) => this.escape(cx), "f-close"),
-      ];
-    }
-    if (this.filtering) {
-      return [
-        k(["enter"], "keep filter", (cx) => this.leaveFilter(false, cx), "f-keep"),
-        k(["esc"], "clear filter", (cx) => this.leaveFilter(true, cx), "f-clear"),
-        k(["↑", "↓"], "file", (cx) => this.stepFile(1, cx), "f-file"),
-      ];
-    }
-    const out = [];
-    if (this.state === "ok") {
-      out.push(
-        k(["j", "k"], "line", (cx) => this.move(1, cx), "f-line"),
-        k(["]", "["], "file", (cx) => this.stepFile(1, cx), "f-file"),
-        k(["n", "p"], "thread", (cx) => this.stepThread(1, cx), "f-thread"),
-        k(["u"], "unviewed", (cx) => this.nextUnviewed(cx), "f-u"),
-        k(["v"], this.file()?.viewed === "viewed" ? "not viewed" : "viewed", (cx) => this.toggleViewed(cx), "f-v"),
-        k(["enter"], "fold", (cx) => this.toggleFold(cx), "f-fold"),
-        k(["/"], "filter", (cx) => this.startFilter(cx), "f-filter"),
-      );
-      out.push(...this.reviewFooter(k));
-    }
-    out.push(
-      k(["o"], "GitHub", (cx) => this.app.open(this.link(), cx), "f-o"),
-      k(["y"], "copy link", (cx) => this.app.copy(this.link(), cx), "f-y"),
-    );
-    if (this.state === "ok" || this.state === "error") out.push(k(["r"], "reload", (cx) => this.app.reload(cx), "f-r"));
-    return out;
-  }
-
-  dialogFooter(k) {
-    const d = this.dialog;
-    const esc = (label) => k(["esc"], label, (cx) => this.dialogEscape(cx), "f-dlg-esc");
-    if (d.phase === "discard") return [k(["enter"], "discard, once it's typed", (cx) => this.dialogKey("enter", false, cx), "f-dlg-go"), esc("cancel")];
-    if (d.phase === "again") return [k(["cmd-enter"], "send again", (cx) => this.dialogPress(cx, false), "f-dlg-go"), esc("keep it unsent")];
-    if (d.phase === "sending" || d.phase === "checking") return [esc("close")];
-    return [
-      k(["tab"], d.focus === "body" ? "the choices" : "the text", (cx) => this.dialogKey("tab", false, cx), "f-dlg-tab"),
-      k(["1", "2", "3"], "choose", (cx) => this.dialogKey("down", false, cx), "f-dlg-pick"),
-      k(["cmd-enter"], d.button(this.ui.reviewBody.value()), (cx) => this.dialogPress(cx, false), "f-dlg-go"),
-      esc("close, keeps the text"),
-    ];
-  }
-
-  // The review keys that apply to what the cursor is on.
-  reviewFooter(k) {
-    if (!this.follows()) return [];
-    const out = [];
-    out.push(k(["shift-s"], this.review ? "submit review" : "review", (cx) => this.reviewKey("shift-s", cx), "f-s"));
-    if (this.composer) {
-      out.push(k(["cmd-enter"], "send the composer's", (cx) => this.composerPress(cx, false), "f-send"));
-      out.push(k(["esc"], "close the composer", (cx) => this.escape(cx), "f-close"));
-    }
+    if (this.dialog || this.confirm || this.composer?.phase === "again") return [k(["esc"], this.dialog ? "close" : "keep it")];
+    if (this.writing) return [k(["cmd-enter"], this.composer?.target.kind === "edit" ? "update" : "add to the review"), k(["esc"], "close, keeps the draft")];
+    if (this.filtering) return [k(["enter"], "keep filter"), k(["esc"], "clear filter"), k(["↑", "↓"], "file")];
+    if (this.state !== "ok") return [];
     const it = this.items()?.[this.at];
-    const t = it?.t;
-    if (it?.kind === "row" && rowTarget(it.row, { pr: "", path: "", head: "" })) out.push(k(["c"], "comment", (cx) => this.reviewKey("c", cx), "f-c"));
-    if (!t || t.local) return out;
-    if (t.canReply) out.push(k(["c"], "reply", (cx) => this.reviewKey("c", cx), "f-c"));
-    if (t.resolved ? t.canUnresolve : t.canResolve) {
-      out.push(k(["x"], `${t.resolved ? "unresolve" : "resolve"} (others see it)`, (cx) => this.reviewKey("x", cx), "f-x"));
-    }
-    const mine = latestMine(t);
-    if (mine?.canEdit) out.push(k(["e"], "edit yours", (cx) => this.reviewKey("e", cx), "f-e"));
-    if (mine?.canDelete) out.push(k(["shift-d"], "delete yours", (cx) => this.reviewKey("shift-d", cx), "f-d"));
-    return out;
+    const enter = it?.t ? (this.folded(it.t) ? "show" : "hide") : commentable(it?.row) ? "comment" : "";
+    return [
+      k(["↑", "↓"], "line"),
+      k(["alt-↑", "alt-↓"], "thread"),
+      k(["cmd-↑", "cmd-↓"], "file"),
+      ...(enter ? [k(["enter"], enter)] : []),
+    ];
   }
 
   note(o, text, color) {
@@ -1516,13 +1513,15 @@ export class FilesView {
       return v_flex().h(H).gap(8).p(14)
         .child(div().text_size(13).font_medium().text_color(o.fg).child(`${remote ? `${this.app.on}'s` : "This computer's"} herdr-github is too old for Files changed.`))
         .child(div().text_size(12.8).text_color(o.dim).child(remote
-          ? "No herdr-github release has it yet. Overview and Checks work as before, and o opens the files on GitHub."
-          : "A local build named in dev.json has it (see the mod's RECIPE). Overview and Checks work as before, and o opens the files on GitHub."));
+          ? "No herdr-github release has it yet. Overview and Checks work as before, and the PR's link (top right) opens the files on GitHub."
+          : "A local build named in dev.json has it (see the mod's RECIPE). Overview and Checks work as before, and the PR's link (top right) opens the files on GitHub."));
     }
     if (this.state === "error") {
       return v_flex().h(H).gap(8).p(14)
         .child(div().text_size(12.8).text_color(o.fix).child(this.error))
-        .child(div().text_size(12.8).text_color(o.dim).child("r tries again; o opens the files on GitHub."));
+        .child(h_flex().gap(8)
+          .child(btn(o, "files-retry", "Try again", (cx) => this.reload(cx), { glyph: "reload" }))
+          .child(btn(o, "files-web", "Open on GitHub", (cx) => this.app.open(this.link(), cx), { glyph: "external" })));
     }
     if (this.state !== "ok") return v_flex().h(H).p(14).child(div().text_size(12.8).text_color(o.dim).child("Loading its files…"));
     const tab = h_flex().h(H).min_h(0).gap(12).items_start()
@@ -1536,23 +1535,25 @@ export class FilesView {
   }
 
   // The submit dialog: what the review holds, drafts not in it, its text,
-  // the choices, and what cmd-enter will do; or the discard step.
+  // the choices, and the button that says what it will do; or the discard
+  // step.
   dialogView(o) {
     const d = this.dialog;
     const now = Date.now();
     const body = this.ui.reviewBody.value();
     const flash = d.flashing(now);
     const panel = v_flex().w(Math.min(620, this.app.width - 80)).gap(10).p(16).rounded(10).border_1().border_color(o.line).bg(o.surface).shadow_md()
-      .child(div().text_size(14).font_semibold().text_color(o.fg).child("Your review"))
+      .child(div().text_size(14).font_semibold().text_color(o.fg).child("Finish your review"))
       .child(h_flex().gap(10).items_center()
         .child(div().text_size(13).text_color(o.fg).child(d.countLine()))
         .when(Boolean(flash), (el) => el.child(div().text_size(12.5).font_medium().text_color(o.work).child(flash))));
+    const buttons = (...bs) => h_flex().gap(8).items_center().justify_end().children(bs);
     if (d.phase === "discard") {
       return panel
         .child(div().text_size(12.8).text_color(o.fix).child(d.discardLine()))
-        .child(div().h(30).px(10).flex().items_center().rounded(6).border_1().border_color(o.fix).bg(o.sunk)
-          .font_family(MONO).text_size(12.5).text_color(o.fg).child(`${d.typed}▏`))
-        .child(div().text_size(11.5).text_color(o.dim).child("Anything else cancels."));
+        .child(buttons(
+          btn(o, "dlg-keep", "Keep the review", (cx) => this.dialogEscape(cx)),
+          btn(o, "dlg-discard-yes", d.discardButton(), (cx) => this.dialogStep(d.confirmDiscard(Date.now()), cx), { kind: "danger" })));
     }
     const ds = this.drafts.forPR(this.prKey()).filter((x) => x.kind !== "body");
     const loose = unplaced(ds, this.data.head);
@@ -1561,7 +1562,7 @@ export class FilesView {
     const editable = d.phase === "choose";
     return panel
       .when(n > 0, (el) => el.child(div().text_size(12).text_color(o.work)
-        .child(`${n} ${n === 1 ? "draft is" : "drafts are"} not part of the review. cmd-enter in the composer adds one.`)))
+        .child(`${n} ${n === 1 ? "draft is" : "drafts are"} not part of the review. Add review comment, in the composer, adds one.`)))
       .when(loose.length > 0, (el) => el.child(v_flex().gap(4)
         .child(div().text_size(12).text_color(o.work).child("Typed at an older commit, and not on a line of this one (click to copy, or drop):"))
         .children(loose.map((x, i) => h_flex().gap(8).items_center().text_size(11.5)
@@ -1583,19 +1584,37 @@ export class FilesView {
       .child(editable
         ? div().rounded(6).border_1().border_color(this.bodyWriting ? o.accent : o.line).child(Textarea.new(this.ui.reviewBody).w_full().text_size(12.5).text_color(o.fg))
         : div().max_h(120).overflow_hidden().p(8).rounded(6).bg(o.sunk).text_size(12.5).text_color(o.muted).child(body || " "))
-      .child(v_flex().gap(2).children(CHOICES.map((c, i) => {
+      // As GitHub's: one of three, then Submit review.
+      .child(v_flex().gap(2).children(CHOICES.filter((c) => c.id !== "discard").map((c) => {
         const on = d.pick === c.id;
         const ok = offered.some((x) => x.id === c.id);
-        return h_flex().h(26).px(8).gap(10).items_center().rounded(6)
+        return h_flex().id(`dlg-pick-${c.id}`).h(26).px(8).gap(10).items_center().rounded(6)
+          .when(editable, (el) => el.cursor_pointer().hover((st) => st.bg(o.sunk))
+            .on_click((_e, cx) => this.dialogStep(d.choose(c.id, this.ui.reviewBody.value()), cx)))
           .when(on && d.focus === "choices", (el) => el.bg(tint(o.accent, 0.18)))
           .when(on && d.focus !== "choices", (el) => el.bg(o.sunk))
-          .child(div().flex_none().w(14).font_family(MONO).text_size(11.5).text_color(o.dim).child(i < 3 ? String(i + 1) : ""))
-          .child(div().text_size(13).text_color(!ok ? o.dim : c.id === "discard" ? o.fix : on ? o.fg : o.muted)
+          .child(div().flex_none().w(12).h(12).rounded_full().border_1().border_color(on ? o.accent : o.dim).flex().items_center().justify_center()
+            .when(on, (el) => el.child(div().w(6).h(6).rounded_full().bg(o.accent))))
+          .child(div().text_size(13).text_color(!ok ? o.dim : on ? o.fg : o.muted)
             .when(on, (el) => el.font_medium())
             .child(ok ? c.label : `${c.label} (not offered)`));
       })))
-      .child(div().text_size(13).font_semibold().text_color(d.pick === "discard" ? o.fix : o.accent).child(d.button(body)))
-      .when(Boolean(d.note), (el) => el.child(div().text_size(12).text_color(d.phase === "sending" ? o.dim : d.note === DIALOG_NOTES.gone ? o.review : o.work).child(d.note)));
+      .when(Boolean(d.note), (el) => el.child(div().text_size(12).text_color(d.phase === "sending" ? o.dim : d.note === DIALOG_NOTES.gone ? o.review : o.work).child(d.note)))
+      .child(this.dialogButtons(o, d, body, buttons));
+  }
+
+  dialogButtons(o, d, body, buttons) {
+    if (d.phase === "again") {
+      return buttons(
+        btn(o, "dlg-keep", "Keep it unsent", (cx) => this.dialogEscape(cx)),
+        btn(o, "dlg-again", "Send again", (cx) => this.dialogPress(cx, false), { kind: "go" }));
+    }
+    if (d.phase !== "choose") return buttons(btn(o, "dlg-close", "Close", (cx) => this.closeDialog(cx)));
+    return h_flex().gap(8).items_center()
+      .when(Boolean(d.reviewId), (el) => el.child(btn(o, "dlg-discard", "Discard review…", (cx) => this.dialogStep(d.askDiscard(Date.now(), body), cx), { kind: "danger" })))
+      .child(div().flex_1())
+      .child(btn(o, "dlg-cancel", "Cancel", (cx) => this.closeDialog(cx)))
+      .child(btn(o, "dlg-submit", d.button(body), (cx) => this.dialogPress(cx, false), { kind: "go", tip: "⌘↵" }));
   }
 
   // The tree: the filter, how many files are viewed, and the files.
@@ -1607,15 +1626,22 @@ export class FilesView {
     // until r; a poll's says only the threads'.
     const more = this.data.filesMore || this.data.more;
     const listH = H - FILTER_H - SUMMARY_H - 2 * GAP - (more ? NOTE_H * 2 + GAP : 0);
-    return v_flex().w(TREE_W).flex_none().h(H).gap(GAP)
+    return v_flex().w(treeWidth(this.app.width - 32)).flex_none().h(H).gap(GAP)
       .child(h_flex().id("files-filter").flex_none().h(FILTER_H).px(10).gap(8).items_center().rounded(8).border_1()
         .border_color(this.filtering ? o.accent : o.line).bg(o.sunk)
         .on_click((_e, cx) => !this.dialog && this.startFilter(cx))
         .child(icon("search", o.dim, 13))
         .child(Input.new(this.ui.filter).flex_1().h_full().text_size(12.5).text_color(o.fg)))
       .child(h_flex().flex_none().h(SUMMARY_H).gap(8).items_center().text_size(11.5).text_color(o.dim)
-        .child(div().flex_1().min_w(0).truncate().child(this.reading ? "Reading its files again…" : `${files.length} files · ${seen} viewed`))
-        .child(div().flex_none().font_family(MONO).child(`at ${this.data.head.slice(0, 7)}`)))
+        .child(div().flex_1().min_w(0).truncate().child(this.reading ? "Reading its files again…" : `${seen} / ${files.length} viewed`))
+        .when(seen < files.length, (el) => el.child(div().id("next-unviewed").flex_none().cursor_pointer().text_color(o.accent)
+          .hover((st) => st.underline())
+          .on_click((_e, cx) => {
+            this.app.keys.focus();
+            this.nextUnviewed(cx);
+          })
+          .child("Next unviewed")))
+        .child(div().id("files-head").flex_none().font_family(MONO).tooltip("The commit shown").child(this.data.head.slice(0, 7))))
       .child(rows.length
         ? div().relative().flex_none().h(listH)
           .child(v_virtual_list("gh-tree", rows.length, TREE_ROW_H, (i) => rows[i].key,
@@ -1644,85 +1670,182 @@ export class FilesView {
     if (this.behind && failed !== NEW_COMMITS) notes.push(this.note(o, NEW_COMMITS, o.work));
     if (this.health.error) notes.push(this.note(o, `Couldn't follow the PR: ${this.health.error}`));
     if (!items) notes.push(this.note(o, "Loading its diff…"));
-    else if (failed) notes.push(this.note(o, `${failed}${/r tries again/.test(failed) ? "" : " r tries again."}`, o.fix));
+    else if (failed) notes.push(this.note(o, `${failed}${/Reload/.test(failed) ? "" : " Reload tries again."}`, o.fix));
     else if (d.state === "binary") notes.push(this.note(o, "A binary file: no text diff."));
-    else if (d.state === "large") notes.push(this.note(o, "Too large to show here: o opens it on GitHub."));
+    else if (d.state === "large") notes.push(this.note(o, "Too large to show here. The PR's link (top right) opens it on GitHub."));
     else if (d.state === "empty") notes.push(this.note(o, f.status === "renamed" ? "Renamed, no lines changed." : "No lines changed."));
     const listH = H - FILE_HEAD_H - GAP - notes.length * (NOTE_H + GAP);
-    // With the composer open the list takes what it leaves: its text box
-    // grows with what's typed (3 to 10 rows), so its height isn't known here.
-    const composing = Boolean(this.composer);
+    // An edit is drawn in the list, where its comment was (`ed`: that
+    // item). Any other composer is docked under the list, which takes what
+    // it leaves: its text box grows with what's typed (3 to 10 rows), so
+    // its height isn't known here.
+    const ed = this.composer && items ? items.findIndex((it) => it.kind === "editor") : -1;
+    const composing = Boolean(this.composer) && ed < 0;
+    const zoom = Number(settings()?.zoom) > 0 ? Number(settings().zoom) : 1;
+    let edTop = 0;
+    if (ed >= 0) {
+      this.inlineY = this.ui.diffScroll.offset().y;
+      edTop = -this.inlineY;
+      for (let n = 0; n < ed; n++) edTop += items[n].h;
+    }
     return v_flex().flex_1().min_w(0).h(H).gap(GAP)
       .child(this.fileHead(o, f))
       .children(notes)
       .when(Boolean(items?.length), (el) => el.child(
-        div().relative().w_full()
+        div().relative().w_full().overflow_hidden()
           .when(composing, (el) => el.flex_1().min_h(0))
           .when(!composing, (el) => el.flex_none().h(listH))
+          // A scroll moves the edit's text box with its place in the list.
+          .on_scroll_wheel((_e, cx) => {
+            if (ed >= 0) cx.notify();
+          })
           .on_size_change((size, cx) => {
             if (Math.abs(size.width - this.width) > 20) {
               this.width = size.width;
               cx.notify();
             }
           })
+          // Where a press landed, for the click that follows it: the list
+          // says which item was clicked, never where in it.
+          .on_mouse_down("left", (e) => {
+            this.press = pressOf(e, this.width, Number(settings()?.zoom));
+          })
           .child(v_virtual_list("gh-diff", items.length, items.map((it) => it.h), (i) => items[i].key,
             (range) => {
               this.topKey = items[range.start]?.key ?? null; // the scroll's anchor for a merge
-              return items.slice(range.start, range.end).map((it, n) => this.safe(() => diffItem(o, it, range.start + n === this.at, this.drafted(it)), it.h, it.row?.text ?? it.text ?? ""));
+              const armed = this.confirm?.comment.id ?? null;
+              return items.slice(range.start, range.end).map((it, n) => this.safe(() => diffItem(o, it, range.start + n === this.at, this.drafted(it), Boolean(armed) && it.c?.id === armed), it.h, it.row?.text ?? it.text ?? ""));
             })
             .track_scroll(this.ui.diffScroll).size_full()
             .on_item_click((key, cx) => {
               if (this.dialog) return; // under the dialog: not this click's
               const i = items.findIndex((x) => x.key === key);
               if (i < 0) return;
-              if (i === this.at && items[i].t) return this.toggleFold(cx);
+              // Under an edit's text box: that box's click, not the list's.
+              if (items[i].kind === "editor") return;
+              // A click in the list gives the view the keyboard: its arrows
+              // move from the line clicked.
+              this.app.keys.focus();
+              // On one of the item's buttons (diffbuttons.js): that.
+              const press = this.press;
+              this.press = null;
+              const button = pressedButton(items, i, press, this.ui.diffScroll.offset().y);
               this.at = i;
+              if (button) return this.itemButton(button, items[i], cx);
+              // A Delete clicked once, then a click anywhere else: kept.
+              if (this.confirm) {
+                this.confirm = null;
+                this.say("Kept.", cx);
+              }
               cx.notify();
             }))
+          // The edit's text box, over the room the list left it: as tall
+          // as it draws, which the list is then told.
+          .when(ed >= 0, (el) => el.child(
+            div().absolute().left(BAR_W + INDENT).right(THREAD_MR).top(edTop)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_size_change((size, cx) => {
+                const h = Math.ceil(size.height / zoom);
+                if (h > 0 && Math.abs(h - this.inlineH) >= 1) {
+                  this.inlineH = h;
+                  cx.notify();
+                }
+              })
+              .child(this.safe(() => this.composerView(o, items[ed]), this.inlineH, "The composer couldn't be drawn"))))
           .child(Scrollbar.vertical("gh-diff").absolute().inset_0())))
       .when(composing && !items?.length, (el) => el.child(div().flex_1().min_h(0)))
       .when(composing, (el) => el.child(this.safe(() => this.composerView(o), NOTE_H, "The composer couldn't be drawn")));
   }
 
-  // The composer, docked under the diff: what it's for, the text box (or,
-  // while it can't be typed in, what it holds), how it stands, its keys.
-  composerView(o) {
+  // The composer: what it's for, the text box (or, while it can't be typed
+  // in, what it holds), how it stands, its buttons. Docked under the diff
+  // it's a box of its own; `inline` (an edit's item in the list), it's the
+  // comment itself, its first line kept and its text a text box.
+  composerView(o, inline = null) {
     const c = this.composer;
     const tone = c.phase === "editing" && !c.unconfirmed ? o.fix : o.work;
-    return v_flex().flex_none().w_full().gap(6).p(10).rounded(8).border_1().border_color(this.writing ? o.accent : o.line).bg(o.raised)
-      .child(div().text_size(12).font_medium().text_color(o.fg).truncate().child(purpose(c.target)))
+    const box = inline
+      ? v_flex().w_full().gap(6).px(12).pt(6).pb(10).bg(o.raised).border_l_1().border_r_1().border_color(o.line)
+        .when(inline.last, (el) => el.border_b_1().rounded_b(8))
+        .child(commentHead(o, inline.c))
+      : v_flex().flex_none().w_full().gap(6).p(10).rounded(8).border_1().border_color(this.writing ? o.accent : o.line).bg(o.raised)
+        .child(div().text_size(12).font_medium().text_color(o.fg).truncate().child(purpose(c.target)));
+    return box
       .when(c.target.kind === "comment" && Boolean(c.target.text), (el) => el.child(
         div().font_family(MONO).text_size(11.5).text_color(o.dim).truncate().child(c.target.text)))
       .child(c.editable()
-        ? Textarea.new(this.ui.composer).w_full().text_size(12.5).text_color(o.fg)
+        // In the diff it has a box of its own: there's none around it.
+        ? inline
+          ? div().w_full().px(8).py(6).rounded(6).border_1().border_color(this.writing ? o.accent : o.line).bg(o.surface)
+            .child(Textarea.new(this.ui.composer).w_full().text_size(12.5).text_color(o.fg))
+          : Textarea.new(this.ui.composer).w_full().text_size(12.5).text_color(o.fg)
         : div().w_full().max_h(200).overflow_hidden().p(8).rounded(6).bg(o.sunk).text_size(12.5).text_color(o.muted).child(this.ui.composer.value() || " "))
       .when(Boolean(c.note), (el) => el.child(div().text_size(12).text_color(c.phase === "sending" ? o.dim : tone).child(c.note)))
-      .child(div().text_size(11.5).text_color(o.dim).child(this.composerKeys(c)));
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(o.dim).child(this.composerHint(c)))
+        .children(this.composerButtons(o, c)));
   }
 
-  composerKeys(c) {
-    if (c.phase === "again") return "cmd-enter sends again · esc keeps the draft";
-    if (c.phase === "sending" || c.phase === "checking") return "esc closes it; the draft is kept";
-    const verb = c.target.kind === "edit" ? "saves" : "adds it to your pending review";
-    return `cmd-enter ${verb} · esc closes, keeping the draft${this.writing ? "" : " · click the box (or c on its line) to type"}`;
+  composerHint(c) {
+    if (c.phase === "sending" || c.phase === "checking") return "Close keeps the draft.";
+    if (c.phase === "again") return "";
+    return this.writing ? "Kept as a draft until it's sent." : "Click the box to type.";
+  }
+
+  // As GitHub's: Cancel, and the one that sends. What's typed is kept as a
+  // draft either way.
+  composerButtons(o, c) {
+    if (c.phase === "again") {
+      return [
+        btn(o, "cmp-keep", "Keep the draft", (cx) => this.keepDraftUnsent(cx)),
+        btn(o, "cmp-again", "Send again", (cx) => this.composerPress(cx, false), { kind: "go" }),
+      ];
+    }
+    if (c.phase === "sending" || c.phase === "checking") return [btn(o, "cmp-close", "Close", (cx) => this.closeComposer(cx))];
+    const label = c.target.kind === "edit" ? "Update comment" : this.review ? "Add review comment" : "Start a review";
+    return [
+      btn(o, "cmp-cancel", "Cancel", (cx) => this.closeComposer(cx)),
+      btn(o, "cmp-send", label, (cx) => this.composerPress(cx, false), { kind: "go", tip: "⌘↵" }),
+    ];
   }
 
   // The open file's header: status, path (and where it came from), size,
-  // threads, viewed.
+  // its open threads with the arrows that step through the PR's, and
+  // Viewed. A pane is narrow: the path's folders give way before its name.
   fileHead(o, f) {
     const mark = statusMark(f.status);
     const threads = this.byPath.get(f.path) ?? [];
-    const open = threads.filter((t) => !t.resolved).length;
-    const viewed = f.viewed === "viewed" ? ["viewed", o.review] : f.viewed === "dismissed" ? ["changed since viewed", o.work] : ["not viewed", o.dim];
-    return h_flex().flex_none().h(FILE_HEAD_H).px(10).gap(8).items_center().rounded(8).bg(o.raised)
+    const { talk, pending } = countThreads([{ path: f.path }], threads)[0];
+    const viewed = f.viewed === "viewed" ? ["Viewed", o.review] : f.viewed === "dismissed" ? ["Changed since viewed", o.work] : ["Viewed", o.muted];
+    const tap = (fn) => (cx) => {
+      this.app.keys.focus();
+      fn(cx);
+    };
+    const cutAt = f.path.lastIndexOf("/") + 1;
+    return h_flex().flex_none().h(FILE_HEAD_H).pl(10).pr(6).gap(8).items_center().rounded(8).bg(o.raised)
       .child(div().flex_none().font_family(MONO).text_size(11.5).font_semibold().text_color(o[mark.tone]).child(mark.letter))
-      .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(12).text_color(o.fg).child(f.from ? `${f.from} → ${f.path}` : f.path))
+      .child(h_flex().flex_1().min_w(0).overflow_hidden().font_family(MONO).text_size(12)
+        .child(div().min_w(0).truncate().text_color(o.muted).child(`${f.from ? `${f.from} → ` : ""}${f.path.slice(0, cutAt)}`))
+        .child(div().flex_none().text_color(o.fg).child(f.path.slice(cutAt))))
       .child(div().flex_none().font_family(MONO).text_size(11.5).text_color(o.review).child(`+${f.additions}`))
       .child(div().flex_none().font_family(MONO).text_size(11.5).text_color(o.fix).child(`−${f.deletions}`))
-      .when(threads.length > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(open ? o.work : o.dim)
-        .child(open ? `${open} open ${open === 1 ? "thread" : "threads"}` : `${threads.length} resolved`)))
-      .child(h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(viewed[1])
-        .child(viewedMark(o, f)).child(div().child(this.saving.has(f.path) ? "saving…" : viewed[0])));
+      // This file's open threads, and the arrows that step through the
+      // PR's unresolved ones, across its files.
+      .child(h_flex().flex_none().items_center()
+        .when(threads.length > 0 && !talk && !pending, (el) => el.child(h_flex().mr(2).gap(3).items_center().text_size(11.5).text_color(o.dim)
+          .child(icon("check", o.dim, 11)).child(div().child(String(threads.length)))))
+        .child(h_flex().mr(2).gap(6).items_center().children(threadMarks(o, talk, pending, 11.5)))
+        .child(iconBtn(o, "thread-prev", "key-up", "Previous unresolved thread (⌥↑)", tap((cx) => this.stepThread(-1, cx)), { size: 12 }))
+        .child(iconBtn(o, "thread-next", "key-down", "Next unresolved thread (⌥↓)", tap((cx) => this.stepThread(1, cx)), { size: 12 })))
+      // As GitHub's checkbox: marks the file viewed, or not.
+      .child(h_flex().id("viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(6).border_1().border_color(o.line).cursor_pointer()
+        .text_size(11.5).text_color(viewed[1]).hover((st) => st.bg(o.sunk))
+        .tooltip(f.viewed === "viewed" ? "Mark as not viewed" : "Mark as viewed")
+        .on_click((_e, cx) => {
+          this.app.keys.focus();
+          this.toggleViewed(cx);
+        })
+        .child(viewedMark(o, f)).child(div().child(this.saving.has(f.path) ? "Saving…" : viewed[0])));
   }
 
   // One list item, its own height whatever it holds. A drawing that throws
