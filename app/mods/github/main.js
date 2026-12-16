@@ -14,7 +14,7 @@ import * as fs from "fs/promises";
 import { v_flex, h_flex, InputState, TextareaState, Input, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { agents, panes, machines, spaces, run, exec, theme, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents, checking } from "herdr";
 import { demoAgents, DEMO_REPO } from "./demo.js";
-import { tones, tint, countPill, groupOf, toneColor, prLook, checkLook, ago, icon, chip, words, key, cap, MONO } from "./look.js";
+import { tones, tint, countPill, groupOf, toneColor, prLook, checkLook, ago, icon, chip, words, hint, btn, iconBtn, MONO } from "./look.js";
 import { PR_TABS, tabFor, prRoute } from "./prkeys.js";
 import { FilesView } from "./files.js";
 import { sendOnce, MutationGate, MUTATION_TIMEOUT } from "./mutation.js";
@@ -222,6 +222,13 @@ export default class GitHub extends View {
     // When it opened, and the tabs that have shown rows since: how long the
     // first rows take on each, logged once (render).
     this.openedAt = Date.now();
+    // Beside the terminals, as a pane (pane.split {mod: "github", props}),
+    // not over them as the popup: every overlay is told its id. A pane
+    // never takes the keyboard by itself (the person is typing in the
+    // terminal next to it), fills its pane, and has nothing to close. One
+    // opened on a PR (a review's) stays on it: the lists are the popup's.
+    this.pane = !p.overlay;
+    this.home = this.pane && p.pr ? p.pr : null;
     this.firstRows = new Set();
     this.demo = Boolean(p.demo);
     this.screen = "list";
@@ -291,13 +298,17 @@ export default class GitHub extends View {
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.enter(cx));
-    this.input.on("blur", (_e, cx) => {
-      cx.timer.after(40, () => {
-        if (this.screen === "list" && !this.closing) this.input.focus();
+    // The popup's filter keeps the keyboard; a pane's lets it go (a click
+    // on the terminal beside it).
+    if (!this.pane) {
+      this.input.on("blur", (_e, cx) => {
+        cx.timer.after(40, () => {
+          if (this.screen === "list" && !this.closing) this.input.focus();
+        });
       });
-    });
-    this.input.focus();
-    cx.timer.after(400, () => this.screen === "list" && this.input.focus());
+      this.input.focus();
+      cx.timer.after(400, () => this.screen === "list" && this.input.focus());
+    }
 
     // The Files tab's filter and its lists' positions: made here, as state
     // has to be, and handed to each PR's FilesView.
@@ -324,7 +335,11 @@ export default class GitHub extends View {
 
     cx.spawn(async (cx) => {
       await this.readCache(cx);
-      if (p.pr) this.openPR({ ...p.pr, key: `${p.pr.host}/${p.pr.repo}#${p.pr.number}`.toLowerCase(), title: `#${p.pr.number}`, labels: [] }, cx, true);
+      if (p.pr) {
+        this.openPR({ ...p.pr, key: `${p.pr.host}/${p.pr.repo}#${p.pr.number}`.toLowerCase(), title: `#${p.pr.number}`, labels: [] }, cx, true, !this.pane);
+        // `prTab`: the tab to open it on ("files", for a review).
+        if (p.prTab) this.setPrTab(p.prTab, cx);
+      }
       await this.start(cx);
       cx.notify();
     });
@@ -368,6 +383,8 @@ export default class GitHub extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "escape") this.escape(cx);
+        // pane.go came onto this pane (mod.json's focusable): the keyboard.
+        else if (c === "focus") (this.screen === "list" ? this.input : this.keys).focus();
         else if (c === "close" || c === "linear") this.modKeyPressed(c === "close" ? "github" : c);
         else if (c === "tab" || c === "backtab") this.press(c === "tab" ? "tab" : "shift-tab", cx);
         else if (c === "demo") {
@@ -497,7 +514,7 @@ export default class GitHub extends View {
         this.menu = this.parked = null;
         // Owed because who changed, not asked for: it never looks again.
         if (says.reread) this.loadDetail(cx, "auto");
-        this.keys.focus();
+        if (!this.pane) this.keys.focus();
       }
       if (note) this.hold(note, cx);
       // After toList, which clears what's said.
@@ -852,7 +869,8 @@ export default class GitHub extends View {
 
   // ── a pull request's screen ────────────────────────────────────────────
 
-  openPR(pr, cx, direct = false) {
+  // `keyboard`: take it (not when a pane opens on its PR by itself).
+  openPR(pr, cx, direct = false, keyboard = true) {
     this.screen = "pr";
     this.cur = pr;
     this.detail = null;
@@ -866,7 +884,7 @@ export default class GitHub extends View {
     this.loadDetail(cx, "asked");
     this.showCachedDetail(pr, cx);
     this.loadSessions(cx);
-    cx.timer.after(30, () => this.keys.focus());
+    if (keyboard) cx.timer.after(30, () => this.keys.focus());
     cx.notify();
   }
 
@@ -898,7 +916,7 @@ export default class GitHub extends View {
           if (found && gen === this.gen && this.screen === "pr" && this.cur?.key === pr.key) return this.loadDetail(cx, why);
         }
         this.err = String(e?.message ?? e);
-        // A cached Overview stays, marked with why and how old; r tries again.
+        // A cached Overview stays, marked with why and how old; Reload tries again.
         if (this.detailInfo?.cached) this.detailInfo.error = this.err;
       }
       cx.notify();
@@ -991,6 +1009,8 @@ export default class GitHub extends View {
   }
 
   back(cx) {
+    // A pane on its PR stays on it.
+    if (this.home) return;
     // The user leaves the PR: what was held on it has been seen.
     this.notices = [];
     if (this.direct && this.backTo) {
@@ -1051,7 +1071,9 @@ export default class GitHub extends View {
     await localStorage.flush();
   }
 
+  // A pane has nothing to close: it goes with its pane's own close button.
   dismiss() {
+    if (this.pane) return;
     this.closing = true;
     closeOverlay(props().overlay);
   }
@@ -1059,6 +1081,8 @@ export default class GitHub extends View {
   // ⌘G or ⌘L on this view (modkeys.js): its own key closes it, Linear's
   // goes back to the issue it came from, if it came from one.
   modKeyPressed(pressed) {
+    // In a pane, each key does what it does anywhere: ⌘G the popup.
+    if (this.pane) return run("mod.open", { name: pressed });
     const k = modKey("github", pressed, this.backTo);
     if (k.close) this.dismiss();
     if (k.open) openOverlay({ mod: k.open.mod, kind: "dialog", width: 0.8, height: 0.8, props: k.open.props ?? {} });
@@ -1172,7 +1196,7 @@ export default class GitHub extends View {
   mergeMenu(cx) {
     if (!this.mayAct(cx)) return;
     const d = this.detail;
-    if (d.mergeWhy) return this.say(d.mergeWhy.replace("mark it ready for review", "press d to mark it ready for review"), cx, true);
+    if (d.mergeWhy) return this.say(d.mergeWhy.replace("mark it ready for review", "click Ready for review first"), cx, true);
     const items = d.merge.map((c) => ({
       label: c.label,
       run: (cx) => {
@@ -1401,17 +1425,6 @@ export default class GitHub extends View {
     } });
   }
 
-  agentsKey(cx) {
-    const list = this.agentsOf(this.cur);
-    if (!list.length) return this.say("No agents on it yet: w opens its worktree, s starts one there.", cx);
-    if (list.length === 1) return this.goToAgent(list[0], cx);
-    this.showMenu({
-      title: `#${this.cur.number}'s agents`,
-      items: [...list.map((a) => ({ label: `${a.name} · ${a.part}${a.resume ? " · resume" : ""}`, run: (cx) => this.goToAgent(a, cx) })), { label: "Cancel", run: () => {} }],
-      at: 0,
-    }, cx);
-  }
-
   // ── keys ───────────────────────────────────────────────────────────────
 
   // A menu's keys. A held key moves the choice but never makes it: its
@@ -1421,13 +1434,11 @@ export default class GitHub extends View {
   menuKey(k, cx, held = false) {
     const m = this.menu;
     const n = m.items.length;
-    const digit = /^[1-9]$/.test(k);
     const move = (d) => (m.noDigits ? Math.max(0, Math.min(n - 1, m.at + d)) : (m.at + d + n) % n);
     if (k === "down") m.at = move(1);
     else if (k === "up") m.at = move(-1);
-    else if (held && (k === "enter" || digit)) return true;
+    else if (held && k === "enter") return true;
     else if (k === "enter") this.choose(m.items[m.at], cx);
-    else if (!m.noDigits && digit && Number(k) <= n) this.choose(m.items[Number(k) - 1], cx);
     else return false;
     return true;
   }
@@ -1447,6 +1458,9 @@ export default class GitHub extends View {
     const k = e.keystroke;
     if (k === "escape") {
       if (!e.is_held) this.escape(cx);
+    } else if (k === "cmd-r") {
+      // Reload, from anywhere but a question the Files tab is asking.
+      if (!e.is_held && !(this.screen === "pr" && this.prTab === "files" && this.files?.modal())) this.reload(cx);
     } else if (this.filesTyping()) {
       this.files.typingKey(k, cx, Boolean(e.is_held));
       return cx.notify();
@@ -1483,20 +1497,9 @@ export default class GitHub extends View {
       case "tab":
         this.setPrTab(tabFor(k, this.prTab), cx);
         return true;
-      case "back":
-        this.back(cx);
-        return true;
-      case "link":
-        this.open(this.tabLink(), cx);
-        return true;
-      case "copy":
-        this.copy(this.tabLink(), cx);
-        return true;
       case "reload":
         this.reload(cx);
         return true;
-      case "action":
-        return this.prAction(k, cx);
       case "checks":
         return this.checksKey(k, cx);
       case "ignore":
@@ -1506,36 +1509,6 @@ export default class GitHub extends View {
     }
   }
 
-  // Overview's keys: what changes the PR, or leaves for its worktree,
-  // agents or issue.
-  prAction(k, cx) {
-    const pr = this.cur;
-    switch (k) {
-      case "w":
-        this.worktree(cx, false);
-        break;
-      case "s":
-        this.worktree(cx, true);
-        break;
-      case "m":
-        this.mergeMenu(cx);
-        break;
-      case "d":
-        this.toggleDraft(cx);
-        break;
-      case "a":
-        this.agentsKey(cx);
-        break;
-      case "l":
-        this.openIssue(issueOf(pr, this.detail?.body), cx);
-        break;
-      default:
-        return false;
-    }
-    return true;
-  }
-
-  // The Checks tab's keys: choose a check, open its run.
   checksKey(k, cx) {
     const cs = this.shownChecks();
     if (!cs.length) return true;
@@ -1545,13 +1518,14 @@ export default class GitHub extends View {
       else this.say(`${c?.name ?? "That check"} has no run to open.`, cx);
       return true;
     }
-    const d = k === "down" || k === "j" ? 1 : -1;
+    const d = k === "down" ? 1 : -1;
     this.checkAt = Math.max(0, Math.min(cs.length - 1, this.checkAt + d));
     this.checkScroll.scroll_to_item(this.checkAt);
     return true;
   }
 
-  // What o opens and y copies: the PR, its checks, its files on GitHub.
+  // What Open on GitHub opens and Copy link copies: the PR, its checks, its
+  // files on GitHub.
   tabLink() {
     const url = this.cur?.url;
     if (!url) return "";
@@ -1783,20 +1757,25 @@ export default class GitHub extends View {
     // The pending review, as the Files tab last read it (absent until it has).
     const chipText = this.files ? reviewChip(this.files.review, Boolean(this.files.data?.more)) : "";
 
-    return v_flex().flex_1().min_h(0).gap(10)
+    return v_flex().flex_1().min_h(0).gap(this.pane ? 8 : 10)
       .child(
         h_flex().flex_none().gap(10).items_center()
-          .child(h_flex().id("back").flex_none().h(24).px(8).gap(4).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
+          .when(!this.home, (el) => el.child(h_flex().id("back").flex_none().h(24).px(8).gap(4).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
             .on_click((_e, cx) => this.back(cx))
             .child(icon("back", o.muted, 13))
-            .child(div().text_size(12).text_color(o.muted).child(from)))
+            .child(div().text_size(12).text_color(o.muted).child(from))))
           .when(Boolean(stateWord), (el) => el.child(chip(o, "state", [icon(look.icon, look.color, 12), stateWord], { color: look.color })))
           .child(div().font_family(MONO).text_size(12.5).text_color(o.muted).child(`#${pr.number}`))
           .child(div().text_size(12.5).text_color(o.dim).child(pr.repo))
           .child(div().flex_1())
-          .when(Boolean(chipText), (el) => el.child(chip(o, "review", [icon("pr", o.work, 12), chipText], { color: o.work })))
+          // On Files changed the tabs' row has the review's button instead.
+          .when(Boolean(chipText) && this.prTab !== "files", (el) => el.child(chip(o, "review", [icon("pr", o.work, 12), chipText], { color: o.work, click: (cx) => this.setPrTab("files", cx) })))
           .when(Boolean(shownMark), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(info?.error ? o.fix : o.dim).child(shownMark)))
-          .when(Boolean(pr.updated) && !shownMark, (el) => el.child(div().text_size(12).text_color(o.dim).child(`updated ${ago(pr.updated, now)}`))),
+          .when(Boolean(pr.updated) && !shownMark, (el) => el.child(div().text_size(12).text_color(o.dim).child(`updated ${ago(pr.updated, now)}`)))
+          .child(h_flex().flex_none().gap(2).items_center()
+            .child(iconBtn(o, "pr-web", "external", "Open on GitHub", (cx) => this.open(this.tabLink(), cx)))
+            .child(iconBtn(o, "pr-copy", "link", "Copy link", (cx) => this.copy(this.tabLink(), cx)))
+            .child(iconBtn(o, "pr-reload", "reload", "Reload (⌘R)", (cx) => this.reload(cx)))),
       )
       .child(div().flex_none().text_size(17).font_semibold().text_color(o.fg).line_height(1.35).child(pr.title))
       .when(Boolean(d), (el) => el.child(
@@ -1810,15 +1789,27 @@ export default class GitHub extends View {
           .child(div().font_family(MONO).text_color(o.fix).child(`−${d.deletions}`)),
       ))
       .child(this.prTabs(o))
-      .child(v_flex().id("pr-tab").h(PR_BODY_H).min_h(0).flex_shrink(1).child(body));
+      // The popup's tab is a fixed height; a pane's takes what its pane
+      // has, and tells the Files tab (its lists are placed by height).
+      .child(v_flex().id("pr-tab").min_h(0)
+        .when(!this.pane, (el) => el.h(PR_BODY_H).flex_shrink(1))
+        .when(this.pane, (el) => el.flex_1().on_size_change((size, cx) => {
+          if (Math.abs(size.height - this.filesUI.height) > 4) {
+            this.filesUI.height = Math.max(200, size.height);
+            cx.notify();
+          }
+        }))
+        .child(body));
   }
 
-  // The PR screen's tabs, each with its key and, past Overview, its count.
+  // The PR screen's tabs, each past Overview with its count; and on Files
+  // changed, at their right as on GitHub, the button that submits a review.
   prTabs(o) {
     const d = this.detail;
     const counts = { checks: d ? String(d.checkList.length) : "", files: d ? String(d.files) : "" };
+    const pending = this.files?.review?.comments ?? 0;
     return h_flex().flex_none().gap(4).items_center().border_b_1().border_color(o.line)
-      .children(PR_TABS.map((tb, i) => {
+      .children(PR_TABS.map((tb) => {
         const on = tb.id === this.prTab;
         return h_flex().id(`prtab-${tb.id}`).flex_none().h(34).px(10).gap(7).items_center().cursor_pointer()
           .when(on, (el) => el.border_b_2().border_color(o.accent))
@@ -1827,10 +1818,12 @@ export default class GitHub extends View {
             this.setPrTab(tb.id, cx);
             this.keys.focus();
           })
-          .child(cap(o, String(i + 1)))
           .child(div().text_size(12.5).when(on, (el) => el.font_semibold()).when(!on, (el) => el.font_medium()).text_color(on ? o.fg : o.muted).child(tb.label))
           .when(tb.id in counts, (el) => el.child(countPill(o, counts[tb.id], on)));
-      }));
+      }))
+      .child(div().flex_1())
+      .when(this.prTab === "files" && Boolean(this.files), (el) => el.child(
+        btn(o, "review-btn", pending > 0 ? `Finish your review · ${pending}` : "Review changes", (cx) => this.files.button("submit", cx), { kind: "go" })));
   }
 
   // What a tab shows before the PR's detail has come: loading, or why not.
@@ -1846,8 +1839,8 @@ export default class GitHub extends View {
     if (!d) return this.waiting(o);
     const pr = this.cur;
     const wide = this.width >= 820;
-    const main = v_flex().flex_1().min_w(0).min_h(0).gap(12)
-      .child(this.readiness(o, d))
+    const main = v_flex().flex_1().min_w(0).min_h(0).gap(wide ? 12 : 8)
+      .child(this.readiness(o, d, wide))
       .when(!wide, (el) => el.child(this.prSide(o, d, false)))
       .child(v_flex().id("pr-body").flex_1().min_h(0).overflow_y_scrollbar().pr(6)
         .child(TextView.markdown(`md-${pr.key}`, d.body).selectable(true).text_size(13).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx))));
@@ -1857,38 +1850,40 @@ export default class GitHub extends View {
 
   // Whether it can merge, and if not why not, in its tone, with the way to;
   // under it, its checks, unresolved threads and approvals.
-  readiness(o, d) {
+  readiness(o, d, wide = true) {
     const toneIcon = { ok: "done", err: "fix", queue: "queue", merged: "merged" }[d.tone] ?? "idle";
     const checks = d.checkList;
     const count = (x) => checks.filter((c) => c.outcome === x).length;
     const approved = d.reviewers.filter((r) => r.state === "APPROVED").length;
     const changes = d.reviewers.filter((r) => r.state === "CHANGES_REQUESTED").length;
     const word = (text, color) => div().text_size(12).text_color(color).child(text);
-    const part = (id, title, said, bar, last = false) => v_flex().id(id).flex_1().min_w(0).gap(7).px(12).py(9)
+    const part = (id, title, said, bar, last = false) => v_flex().id(id).flex_1().min_w(0).gap(4).px(12).py(5)
       .when(!last, (el) => el.border_r_1().border_color(o.line))
       .child(h_flex().gap(8).items_center().flex_wrap().child(div().text_size(12.5).font_semibold().text_color(o.fg).child(title)).children(said))
       .child(bar);
     const bar = (parts) => {
       const n = parts.reduce((s, [c]) => s + c, 0);
-      return h_flex().w_full().h(6).rounded(3).overflow_hidden().bg(o.line)
+      return h_flex().w_full().h(4).rounded(2).overflow_hidden().bg(o.line)
         .children(parts.filter(([c]) => c > 0).map(([c, color]) => div().h_full().w(`${(100 * c) / n}%`).bg(color)));
     };
     return v_flex().flex_none().rounded(8).border_1().border_color(o.line).overflow_hidden()
       .child(
-        h_flex().gap(10).items_center().px(12).py(8).bg(tint(toneColor(o, d.tone), 0.12))
+        h_flex().gap(10).items_center().px(12).py(5).bg(tint(toneColor(o, d.tone), 0.12))
           .child(icon(toneIcon, toneColor(o, d.tone), 15))
           .child(div().flex_1().min_w(0).font_medium().text_color(o.fg).child(d.ready))
           .when(Boolean(d.auto && d.state === "OPEN"), (el) => el.child(chip(o, "auto", [`auto-merge on · ${d.auto.toLowerCase()}`], { color: o.accent })))
-          .when(d.state === "OPEN" && d.merge.length > 0, (el) => el.child(h_flex().id("merge-btn").flex_none().h(26).px(10).items_center().rounded(6)
+          .when(d.state === "OPEN", (el) => el.child(btn(o, "draft-btn", d.draft ? "Ready for review" : "Convert to draft", (cx) => this.toggleDraft(cx), { h: 24 })))
+          .when(d.state === "OPEN" && d.merge.length > 0, (el) => el.child(h_flex().id("merge-btn").flex_none().h(24).px(10).items_center().rounded(6)
             .bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
             .on_click((_e, cx) => this.mergeMenu(cx))
             .child(div().text_size(12).font_semibold().text_color(o.surface).child(d.queueOn ? "Merge queue…" : "Merge…")))),
       )
       .child(
         h_flex().items_stretch().border_t_1().border_color(o.line).bg(o.sunk)
-          .child(part("ov-checks", "Checks",
+          // Narrow, the checks have a column of their own under this box.
+          .when(wide, (el) => el.child(part("ov-checks", "Checks",
             checks.length ? CHECK_ORDER.filter(count).map((x) => word(`${count(x)} ${checkLook(o, x).word}`, checkLook(o, x).color)) : [word("none", o.dim)],
-            bar(CHECK_ORDER.map((x) => [count(x), checkLook(o, x).color]))))
+            bar(CHECK_ORDER.map((x) => [count(x), checkLook(o, x).color])))))
           .child(part("ov-threads", "Threads",
             [d.threads ? word(`${d.threads} unresolved`, o.work) : word("none unresolved", o.dim)],
             bar([[d.threads, o.work]])))
@@ -1900,7 +1895,9 @@ export default class GitHub extends View {
       );
   }
 
-  // Overview's side: its agents, reviewers, issue and worktree, labels.
+  // Overview's side: its worktree and agent buttons, its agents, reviewers,
+  // issue and worktree, labels. `wide`: a column beside the description;
+  // else lines above it.
   prSide(o, d, wide) {
     const pr = this.cur;
     const tree = this.treeOf(pr);
@@ -1913,23 +1910,76 @@ export default class GitHub extends View {
       r.state === "APPROVED" ? icon("check", o.review, 12) : r.state === "CHANGES_REQUESTED" ? icon("cross", o.fix, 12) : r.state === "PENDING" ? icon("idle", o.work, 12) : null,
       r.name, r.state === "PENDING" ? "requested" : r.state === "COMMENTED" ? "commented" : null,
     ], { color: r.state === "APPROVED" ? o.review : r.state === "CHANGES_REQUESTED" ? o.fix : null });
+    const work = [
+      btn(o, "tree-btn", tree ? "Open worktree" : "Make a worktree", (cx) => this.worktree(cx, false), { glyph: "worktree", h: 24 }),
+      btn(o, "agent-btn", "Start an agent", (cx) => this.worktree(cx, true), { glyph: "play", h: 24 }),
+    ];
+    const reviewers = d.reviewers.length ? d.reviewers.map(reviewer) : [div().text_size(12).text_color(o.dim).child("none yet")];
+    const linked = [
+      issueKey ? chip(o, "issue", [icon("pr", o.accent, 12), issueKey, this.linear ? "in Linear" : null], { color: o.accent, click: (cx) => this.openIssue(issueKey, cx) }) : null,
+      tree ? chip(o, "tree", [icon("worktree", o.accent, 12), "worktree"], { color: o.accent }) : div().text_size(12).text_color(o.dim).child("no worktree yet"),
+    ].filter(Boolean);
+    const labels = d.labels.map((l) => chip(o, `lb-${l.name}`, [div().w(7).h(7).rounded_full().bg(`#${l.color}`), l.name]));
+    const shownAgents = ag.slice(0, 4);
+    if (!wide) {
+      // Above the description: the buttons on a line, then columns side
+      // by side: reviewers, stacked; linked and labels, a row each; checks,
+      // a line per outcome, the failing and running ones by name. An agent
+      // is one line.
+      const title = (text) => div().flex_none().text_size(10.5).font_semibold().text_color(o.dim).child(text);
+      const column = (text, kids) => v_flex().flex_none().gap(4).items_start().child(title(text)).children(kids);
+      const row = (text, kids) => h_flex().gap(6).items_center().flex_wrap().child(div().flex_none().w(46).child(title(text))).children(kids);
+      const NAMED = 3;
+      const checkLines = CHECK_ORDER.flatMap((x) => {
+        const cs = d.checkList.filter((c) => c.outcome === x);
+        const cl = checkLook(o, x);
+        const line = (text) => h_flex().h(20).gap(5).items_center().child(icon(cl.icon, cl.color, 12))
+          .child(div().max_w(220).truncate().text_size(12).text_color(cl.color).child(text));
+        if (!cs.length) return [];
+        // Passing and skipped are a count; what needs a look is named.
+        if (x === "pass" || x === "skip") return [line(`${cs.length} ${cl.word}`)];
+        return [...cs.slice(0, NAMED).map((c) => line(`${c.name} ${cl.word}`)), ...(cs.length > NAMED ? [line(`${cs.length - NAMED} more ${cl.word}`)] : [])];
+      });
+      return v_flex().id("pr-side").flex_none().gap(8)
+        .child(h_flex().flex_none().gap(6).flex_wrap().children(work))
+        .child(h_flex().flex_none().gap(28).items_start()
+          .child(column("REVIEWERS", reviewers))
+          .child(v_flex().flex_1().min_w(0).gap(6)
+            .child(row("LINKED", linked))
+            .when(labels.length > 0, (el) => el.child(row("LABELS", labels))))
+          .child(v_flex().id("side-checks").flex_none().gap(2).items_start().cursor_pointer()
+            .on_click((_e, cx) => this.setPrTab("checks", cx))
+            .child(title("CHECKS"))
+            .children(checkLines.length ? checkLines : [div().text_size(12).text_color(o.dim).child("none")])))
+        .when(shownAgents.length > 0, (el) => el.child(h_flex().gap(6).items_start()
+          .child(h_flex().flex_none().h(24).items_center().child(title(`AGENTS ${ag.length}`)))
+          .child(v_flex().flex_1().min_w(0).children(shownAgents.map((a, i) => this.agentRow(o, a, i, true))))));
+    }
     const sections = [
-      ag.length ? section(`AGENTS ${ag.length}`, ag.slice(0, 4).map((a, i) => this.agentRow(o, a, i))) : null,
-      section("REVIEWERS", [d.reviewers.length
-        ? h_flex().gap(6).flex_wrap().children(d.reviewers.map(reviewer))
-        : div().text_size(12).text_color(o.dim).child("none yet")]),
-      section("LINKED", [h_flex().gap(6).flex_wrap().items_center()
-        .when(Boolean(issueKey), (el) => el.child(chip(o, "issue", [icon("pr", o.accent, 12), issueKey, this.linear ? "in Linear" : null], { color: o.accent, click: (cx) => this.openIssue(issueKey, cx) })))
-        .child(tree ? chip(o, "tree", [icon("worktree", o.accent, 12), "worktree"], { color: o.accent }) : div().text_size(12).text_color(o.dim).child("no worktree yet"))]),
-      d.labels.length ? section("LABELS", [h_flex().gap(6).flex_wrap().children(d.labels.map((l) => chip(o, `lb-${l.name}`, [div().w(7).h(7).rounded_full().bg(`#${l.color}`), l.name])))]) : null,
+      section("WORK ON IT", [h_flex().gap(6).flex_wrap().children(work)]),
+      ag.length ? section(`AGENTS ${ag.length}`, shownAgents.map((a, i) => this.agentRow(o, a, i))) : null,
+      section("REVIEWERS", [h_flex().gap(6).flex_wrap().children(reviewers)]),
+      section("LINKED", [h_flex().gap(6).flex_wrap().items_center().children(linked)]),
+      labels.length ? section("LABELS", [h_flex().gap(6).flex_wrap().children(labels)]) : null,
     ].filter(Boolean);
     return v_flex().id("pr-side").flex_none().gap(14)
-      .when(wide, (el) => el.w(SIDE_W).min_h(0).pl(16).border_l_1().border_color(o.line).overflow_y_scrollbar())
+      .w(SIDE_W).min_h(0).pl(16).border_l_1().border_color(o.line).overflow_y_scrollbar()
       .children(sections);
   }
 
-  // One of its agents: what it's called and doing; how it's on the PR, where.
-  agentRow(o, a, i) {
+  // One of its agents: what it's called and doing; how it's on the PR,
+  // where. `oneLine`: all of it on one line, above the description.
+  agentRow(o, a, i, oneLine = false) {
+    const mark = a.status === "working" ? div().relative().flex_none().w(14).h(14).child(icon("work", o.work, 14).spin(1100))
+      : a.status === "blocked" ? icon("need", o.need, 14) : icon(a.status ? "idle" : "person", o.dim, 14);
+    if (oneLine) {
+      return h_flex().id(`ag-${i}`).flex_none().h(24).px(6).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
+        .on_click((_e, cx) => this.goToAgent(a, cx))
+        .child(mark)
+        .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(o.fg).child(a.name))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(o.dim).child(`${a.part} · ${a.machine ?? "this computer"}`))
+        .child(div().flex_none().text_size(11.5).text_color(a.resume ? o.accent : o.dim).child(a.resume ? "resume" : a.status ?? ""));
+    }
     return v_flex().id(`ag-${i}`).flex_none().px(6).py(4).gap(2).rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
       .on_click((_e, cx) => this.goToAgent(a, cx))
       .child(h_flex().gap(8).items_center()
@@ -1977,7 +2027,8 @@ export default class GitHub extends View {
             .child(icon(cl.icon, cl.color, 13))
             .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(on ? o.fg : o.muted).child(c.name))
             .when(c.required, (el) => el.child(chip(o, `chk-req-${i}`, ["required"])))
-            .child(div().flex_none().w(64).text_size(11.5).text_color(cl.color).child(cl.word));
+            .child(div().flex_none().w(64).text_size(11.5).text_color(cl.color).child(cl.word))
+            .child(c.url ? iconBtn(o, `chk-open-${i}`, "external", "Open its run", (cx) => this.open(c.url, cx), { size: 12 }) : div().flex_none().w(23));
         })));
   }
 
@@ -1997,54 +2048,31 @@ export default class GitHub extends View {
           .when(on, (el) => el.bg(tint(o.accent, 0.18)))
           .when(!on, (el) => el.hover((s) => s.bg(o.sunk)))
           .on_click((_e, cx) => this.choose(it, cx))
-          .when(!m.noDigits, (el) => el.child(div().flex_none().w(14).font_family(MONO).text_size(11.5).text_color(o.dim).child(String(i + 1))))
           .child(div().text_size(13).when(on, (el) => el.font_medium()).text_color(on ? o.fg : o.muted).child(it.label));
       }));
   }
 
+  // The keys left, for the foot: moves, enter on what's chosen, esc. What
+  // changes or opens something is a button where it acts.
   footer(o) {
-    const k = (keys, label, fn, id) => key(o, keys, label, fn, id);
-    if (this.menuShown()) {
-      return [
-        k(["↑", "↓"], "choose", () => {}, "f-ch"),
-        k(["enter"], "do it", (cx) => this.choose(this.menu.items[this.menu.at], cx), "f-go"),
-        k(["esc"], "cancel", (cx) => this.escape(cx), "f-esc"),
-      ];
-    }
+    const k = (keys, label) => hint(o, keys, label);
+    if (this.menuShown()) return [k(["↑", "↓"], "choose"), k(["enter"], "do it"), k(["esc"], "cancel")];
     if (this.screen === "pr") {
-      const tabs = k(["1", "2", "3"], "tabs", (cx) => this.setPrTab(tabFor("tab", this.prTab), cx), "f-tabs");
-      const back = k(["esc"], "back", (cx) => this.escape(cx), "f-esc");
-      // While a text box of its has the keyboard (or it asks something), 1 2
-      // 3 and esc are its own.
-      if (this.prTab === "files") return this.files.typing || this.files.modal() ? this.files.footer(k) : [...this.files.footer(k), tabs, back];
-      if (this.prTab === "checks") {
-        return [
-          k(["↑", "↓"], "choose", () => {}, "f-ch"),
-          k(["enter"], "open its run", (cx) => this.checksKey("enter", cx), "f-go"),
-          k(["o"], "GitHub", (cx) => this.open(this.tabLink(), cx), "f-o"),
-          k(["y"], "copy link", (cx) => this.copy(this.tabLink(), cx), "f-y"),
-          tabs,
-          back,
-        ];
-      }
-      return [
-        k(["w"], "worktree", (cx) => this.worktree(cx, false), "f-w"),
-        k(["s"], "start an agent", (cx) => this.worktree(cx, true), "f-s"),
-        k(["m"], "merge", (cx) => this.mergeMenu(cx), "f-m"),
-        k(["d"], this.detail?.draft ? "ready for review" : "draft", (cx) => this.toggleDraft(cx), "f-d"),
-        k(["a"], "agents", (cx) => this.agentsKey(cx), "f-a"),
-        ...(issueOf(this.cur, this.detail?.body) ? [k(["l"], "issue", (cx) => this.openIssue(issueOf(this.cur, this.detail?.body), cx), "f-l")] : []),
-        k(["o"], "GitHub", (cx) => this.open(this.cur.url, cx), "f-o"),
-        k(["y"], "copy link", (cx) => this.copy(this.cur.url, cx), "f-y"),
-        tabs,
-        back,
-      ];
+      // A pane on its PR has nowhere to go back to.
+      const back = this.home ? [] : [k(["esc"], "back")];
+      const reload = k(["cmd-r"], "reload");
+      // While a text box of its has the keyboard (or it asks something),
+      // esc is its own.
+      if (this.prTab === "files") return this.files.typing || this.files.modal() ? this.files.footer(k) : [...this.files.footer(k), reload, ...back];
+      if (this.prTab === "checks") return [k(["↑", "↓"], "choose"), k(["enter"], "open its run"), reload, ...back];
+      return [reload, ...back];
     }
     return [
-      k(["↑", "↓"], "choose", () => {}, "f-ch"),
-      k(["enter"], "open", (cx) => this.enter(cx), "f-go"),
-      k(["←", "→"], "tabs", (cx) => this.step(1, cx), "f-tab"),
-      k(["esc"], "close", (cx) => this.escape(cx), "f-esc"),
+      k(["↑", "↓"], "choose"),
+      k(["enter"], "open"),
+      k(["←", "→"], "tabs"),
+      k(["cmd-r"], "reload"),
+      ...(this.pane ? [] : [k(["esc"], "close")]),
     ];
   }
 
@@ -2081,6 +2109,7 @@ export default class GitHub extends View {
       .id("github")
       .w_full()
       .min_h(0)
+      .when(this.pane, (el) => el.h_full())
       .p(16)
       .gap(10)
       .bg(t.popover)
@@ -2100,7 +2129,8 @@ export default class GitHub extends View {
           h_flex().h(36).flex_none().px(12).gap(10).items_center().rounded(9).border_1().border_color(o.line).bg(o.sunk)
             .child(icon("search", o.dim, 15))
             .child(Input.new(this.input).flex_1().h_full().text_size(13).text_color(o.fg))
-            .child(div().flex_none().text_size(12).text_color(o.muted).child(summary)),
+            .child(div().flex_none().text_size(12).text_color(o.muted).child(summary))
+            .child(iconBtn(o, "list-reload", "reload", "Reload (⌘R)", (cx) => this.reload(cx))),
         )
         .child(this.tabBar(t, o))
         .child(this.listView(o)))

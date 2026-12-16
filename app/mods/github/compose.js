@@ -109,7 +109,7 @@ export const NOTES = {
   reopened: "This may have been sent. Checking…",
   notYet: "Not found yet. Still checking.",
   unconfirmed: "Could not confirm. Sending again may post it twice.",
-  again: "Send again? cmd-enter again sends, esc keeps the draft.",
+  again: "Send again? It may post it twice.",
 };
 
 export class Composer {

@@ -16,12 +16,16 @@ you're on:
   checks by name, the reviewers, and the description and conversation.
 - **Its code, with its review threads,** without a checkout: the changed
   files as a tree, one file's diff, and each thread between the lines it's
-  on. One key each for the next line, file, unresolved thread or file not
-  yet viewed, and to mark one viewed.
+  on. The arrows move by line, and with ⌥ or ⌘ by unresolved thread or by
+  file.
+- **Review it as on GitHub, with buttons where GitHub has them:** a + on a
+  line to comment, Reply and Resolve conversation under a thread, Edit and
+  Delete on your comments, a Viewed checkbox on each file, and Review
+  changes to submit as Comment, Approve or Request changes.
 - **Merge from here:** any method the repo allows, auto-merge, or its merge
   queue; then delete the branch and remove the worktree. Draft ↔ ready with
-  a key.
-- **A worktree with an agent on it, in one key:** made from the PR's head
+  a button.
+- **A worktree with an agent on it, in one click:** made from the PR's head
   (forks included) on the machine with the checkout, opened as a space,
   with Claude Code asked to look at the PR.
 - **Every PR knows its agents:** the one that opened it and any that worked
@@ -119,24 +123,53 @@ branches, numbers and keys.
 ## Keys (`keys.json`)
 
 `cmd-g` opens it; `escape` leaves a menu, then a PR's screen (back to the
-list, or to Recap if Recap opened it), then the popup. In the list: type to
-filter, ← → for the tabs, ↑ ↓ and Enter. On a PR, three tabs: `1` Overview,
-`2` Checks, `3` Files changed, and `tab` / `shift-tab` cycle them
-(`keys.json` binds both to the mod, since the app keeps them otherwise). On
-Overview: `w` worktree, `s` start an agent, `m` merge, `d` draft ↔ ready, `a`
-agents, `l` its Linear issue (in herdr-linear's Linear mod). On Checks: ↑ ↓
-and Enter to open a check's run. On Files changed: `j` `k` (↑ ↓) a line,
-`]` `[` the next or previous file, `n` `p` the next or previous unresolved
-thread (across files), `u` the next file not viewed, `v` mark the file viewed
-(then on to the next not viewed) or not, Enter fold or unfold the thread
-under the cursor, `/` filter the files by path (keys type into it; Enter
-keeps it, `escape` clears it, and neither leaves the screen). Only movement
-repeats when held. On every tab: `o` open on GitHub (on Files changed, the
-file's diff, or the comment under the cursor), `y` copy the link, `r` reload.
-The keys that change a PR never act on Files changed.
+list, or to Recap if Recap opened it), then the popup. `cmd-r` reloads what's
+shown. In the list: type to filter, ← → for the tabs, ↑ ↓ and Enter. On a PR,
+`tab` / `shift-tab` cycle its three tabs (`keys.json` binds both to the mod,
+since the app keeps them otherwise).
+
+No key is a letter or a digit: what changes or opens something is a button
+where it acts. The keys left only move, and only movement repeats when held:
+
+| where | key | does |
+|-------|-----|------|
+| Files changed | ↑ ↓ | a line |
+| | ⌥↑ ⌥↓ | the previous or next unresolved thread, across files |
+| | ⌘↑ ⌘↓ | the previous or next file |
+| | Enter | what the cursor's own button does: + on a line, Hide or Show on a thread |
+| Checks | ↑ ↓, Enter | choose a check, open its run |
+| a text box | ⌘↵, `escape` | send it, close it (what's typed is kept as a draft) |
+| the files' filter | Enter, `escape`, ↑ ↓ | keep it, clear it, the previous or next file |
+| a menu | ↑ ↓, Enter, `escape` | choose, do it, cancel |
+
+The buttons, where GitHub has them:
+
+- **A PR's top right:** Open on GitHub (on Files changed, the file's diff or
+  the comment under the cursor), Copy link, Reload.
+- **Overview:** Merge…, Convert to draft / Ready for review, Open worktree,
+  Start an agent, each agent's row, its Linear issue.
+- **Checks:** a button on each row opens its run.
+- **Files changed:** Review changes (Finish your review · n, once comments
+  are pending) at the right of the tabs; a + on the line under the cursor,
+  and a click in any line's left gutter comments there; Hide / Show on a
+  thread's first line; Reply and Resolve conversation (or Unresolve
+  conversation) on its last; Edit and Delete on each comment of yours
+  (Delete turns to "Delete?", and only a second click deletes); a Viewed
+  checkbox and the arrows to the previous and next unresolved thread on the
+  file's header; Next unviewed over the tree.
+- **The comment box:** Cancel, and Start a review, Add review comment or
+  Update comment.
+- **The submit dialog:** Comment, Approve and Request changes to click, the
+  button that says what it submits, Cancel, and Discard review…, which asks
+  once more with a button that says how many comments go. No key discards.
+
 A menu that comes on its own (cleaning up after a merge, a missing checkout)
-opens on its do-nothing item and takes only ↑ ↓ and Enter, never `1`-`9`, and
-a held key never chooses in any menu.
-Every key is also a click along the bottom.
+opens on its do-nothing item, and a held key never chooses in any menu.
+
+**As a pane.** `pane.split {direction, mod: "github", props: { pr: { host,
+repo, number }, prTab? } }` shows one PR beside a terminal instead of over
+it. There it never takes the keyboard by itself (`"focusable": true` lets
+`pane.go` reach it), `escape` never leaves the PR, and `cmd-g` opens the
+popup. `"pane": { "pr": true }` in `mod.json` says this copy can.
 `github.demo` (with `herdr-app do`, while it's open) switches to a made-up
 org for that opening.

@@ -92,10 +92,10 @@ export function checked(check, threads) {
     const t = threads.find((x) => x.id === check.thread);
     if (!t) return { text: "That thread is gone from the PR.", err: true };
     if (t.resolved === check.want) return { text: `It went through: ${check.want ? "resolved" : "unresolved"}.`, err: false };
-    return { text: `It didn't go through: still ${t.resolved ? "resolved" : "unresolved"}. x tries again.`, err: true };
+    return { text: `It didn't go through: still ${t.resolved ? "resolved" : "unresolved"}. Click it again to try again.`, err: true };
   }
   const there = threads.some((t) => t.comments.some((c) => c.id === check.comment));
-  return there ? { text: "It didn't go through: the comment is still there. shift-d tries again.", err: true } : { text: "It went through: deleted.", err: false };
+  return there ? { text: "It didn't go through: the comment is still there. Delete tries again.", err: true } : { text: "It went through: deleted.", err: false };
 }
 
 /**

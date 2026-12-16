@@ -47,9 +47,23 @@ test("a reply just sent stays in its thread while the poll lags", () => {
 
 test("file counts follow the merged threads", () => {
   const files = [{ path: "a.go", threads: 1, open: 1 }, { path: "b.go", threads: 0, open: 0 }];
-  const out = countThreads(files, [thread("T1", 2, []), thread("T2", 3, [], { resolved: true })]);
+  const out = countThreads(files, [thread("T1", 2, [comment("C1")]), thread("T2", 3, [comment("C2")], { resolved: true })]);
   assert.deepEqual(out.map((f) => [f.threads, f.open]), [[2, 1], [0, 0]]);
-  assert.equal(out[1], files[1], "unchanged files keep their identity");
+  assert.equal(countThreads(out, [thread("T1", 2, [comment("C1")]), thread("T2", 3, [comment("C2")], { resolved: true })])[1], out[1], "unchanged files keep their identity");
+});
+
+test("a file's pending comments are counted apart from the threads others can see", () => {
+  const mine = (id) => ({ ...comment(id), state: "pending", mine: true });
+  const files = [{ path: "a.go" }, { path: "b.go" }, { path: "c.go" }, { path: "d.go" }];
+  const at = (path, id, comments, extra = {}) => thread(id, 2, comments, { path, ...extra });
+  const out = countThreads(files, [
+    at("a.go", "T1", [mine("C1")]), // only a draft of yours
+    at("b.go", "T2", [comment("C2")]), // only someone's comment
+    at("c.go", "T3", [comment("C3"), mine("C4")]), // your pending reply to theirs
+    at("c.go", "T4", [mine("C5")]),
+    at("c.go", "T5", [comment("C6")], { resolved: true }),
+  ]);
+  assert.deepEqual(out.map((f) => [f.talk, f.pending]), [[0, 1], [1, 0], [1, 2], [0, 0]]);
 });
 
 test("the cursor on a row stays on that row when a thread appears above it", () => {
