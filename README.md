@@ -184,6 +184,10 @@ second click on it deletes. Each file has a **Viewed** checkbox. **Review
 changes**, at the right of the tabs, submits as Comment, Approve or Request
 changes, or discards the review after asking once more.
 
+| | |
+|---|---|
+| ![Files changed in a pane, on the demo: the file tree with each file's comment marks, a thread with Reply and Resolve conversation, and a pending comment with Edit and Delete](docs/images/app-pane-files.png) | ![The same pending comment being edited where it is, with Cancel and Update comment under its text box](docs/images/app-pane-edit.png) |
+
 The arrows move: ↑ ↓ a line, ⌥↑ ⌥↓ the previous or next unresolved thread
 (across files), ⌘↑ ⌘↓ a file. Enter does what the cursor's own button
 would.
@@ -198,6 +202,10 @@ click it, or move onto it with `pane.go`. ⌘G there still opens the popup.
 `"pane": { "pr": true }` in `mod.json` tells other tools the installed mod
 can do this; a review skill uses it to show the PR under review beside the
 agent writing the review.
+
+| | |
+|---|---|
+| ![Overview in a pane, on the demo: reviewers, linked issue, labels and checks side by side above the description](docs/images/app-pane-overview.png) | ![The Finish your review dialog: the review's text, Comment, Approve or Request changes, and Discard review, Cancel and Submit](docs/images/app-pane-review.png) |
 
 **Worktrees** go where the app's own worktrees do,
 `~/.herdr/worktrees/<repo>/<branch>`, made from the PR's head as GitHub has
